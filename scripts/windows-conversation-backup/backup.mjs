@@ -176,7 +176,7 @@ export async function cloneVerifiedCacheFile(cache, relative, destination) {
     await fs.copyFile(source, destination, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE_FORCE);
     // Restic's unchanged-file check uses mtime; a reflink otherwise gets a new one.
     await fs.utimes(destination, state.atime, state.mtime);
-    return { bytes: entry.bytes, sha256: entry.sha256 };
+    return { bytes: entry.bytes, sha256: entry.sha256, proof };
   } catch (error) {
     if (['EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'EINVAL', 'ENOENT'].includes(error.code) || error.message === 'INVALID_COMPLETE_JSONL_RECORD') {
       await fs.unlink(destination).catch(() => {});
@@ -186,7 +186,7 @@ export async function cloneVerifiedCacheFile(cache, relative, destination) {
   }
 }
 
-export async function downloadChanged(relative, destination, previous, spawnProcess = spawn) {
+export async function downloadChanged(relative, destination, previous, spawnProcess = spawn, inspect = inspectJsonl) {
   if (!allowedPath(relative) || !Number.isSafeInteger(previous.bytes) || previous.bytes < 0
     || !/^[a-f0-9]{64}$/.test(previous.sha256)) fail('INVALID_DOWNLOAD_PATH');
   // One handle fixes the capture length. Hash the old prefix and full fixed
@@ -230,7 +230,13 @@ try{
     if (await completion !== 0 || !meta || received !== meta.bytes - meta.offset) fail('DOWNLOAD_INCOMPLETE');
     if (meta.offset !== meta.bytes || received !== 0) await handle.truncate(meta.bytes);
     await handle.sync();
-    const proof = await inspectJsonl(destination);
+    // The prior private cache was parsed and hashed before the immutable CoW
+    // clone. Reuse that proof only when the remote fixed prefix is identical
+    // and no bytes were transferred; modified files still require a full check.
+    const unchanged = meta.bytes === previous.bytes && meta.offset === previous.bytes && received === 0
+      && meta.sha256 === previous.sha256 && previous.proof?.bytes === meta.bytes
+      && previous.proof?.sha256 === meta.sha256;
+    const proof = unchanged ? previous.proof : await inspect(destination);
     if (proof.bytes !== meta.bytes || proof.sha256 !== meta.sha256) fail('SOURCE_CHANGED_DURING_CAPTURE');
     if (meta.sha256 !== previous.sha256 || meta.bytes !== previous.bytes) {
       // Restic's metadata shortcut must never mistake a same-size rewrite for

@@ -113,8 +113,11 @@ test('changed capture transfers only validated suffix and rejects mutation and p
       if (scenario === 'truncated') {
         await assert.rejects(downloadChanged('sessions/rollout-fixture.jsonl',file,{bytes:old.length,sha256:hash(old)},fake(meta,body.subarray(0,2))), /DOWNLOAD_INCOMPLETE/);
       } else {
-        const result=await downloadChanged('sessions/rollout-fixture.jsonl',file,{bytes:old.length,sha256:hash(old)},fake(meta,body));
+        const priorProof=await inspectJsonl(file);let inspections=0;
+        const inspect=async target=>{inspections++;return inspectJsonl(target);};
+        const result=await downloadChanged('sessions/rollout-fixture.jsonl',file,{bytes:old.length,sha256:hash(old),proof:priorProof},fake(meta,body),inspect);
         assert.equal(result.transferred,body.length);assert.deepEqual(await fs.readFile(file),content);
+        assert.equal(inspections,scenario === 'unchanged' ? 0 : 1);
         if (scenario === 'unchanged') assert.equal((await fs.stat(file)).mtimeMs, beforeMtime);
         if (scenario === 'rewrite') assert.ok((await fs.stat(file)).mtimeMs > beforeMtime);
       }
