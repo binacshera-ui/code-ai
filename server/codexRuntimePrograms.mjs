@@ -7,7 +7,7 @@ export const codexRuntimePrograms=Object.freeze({
  phone_mode:'phone-mode/phone_mode_mcp_server.mjs',design_mode:'design-mode/design_mode_mcp_server.mjs',
  ux_mode:'ux-mode/ux_mode_mcp_server.mjs',browser_mode:'browser-mode/python/browser_mode_mcp_server.py',
  accountAuth:'codexSharedAccountAuth.mjs',sharedStdio:'codex-shared-stdio.mjs',sharedBroker:'codexSharedOwnerBroker.mjs',
- workMode:'../scripts/codex-work-mode.mjs',
+ workMode:'../scripts/codex-work-mode.mjs',workFrame:'codexWorkFrameTool.mjs',
 });
 export function resolveCodexRuntimeProgram(name,{moduleUrl=import.meta.url,sourceRoot}={}) {
  const relative=codexRuntimePrograms[name];if(!relative)throw Error('CODEX_RUNTIME_PROGRAM_UNKNOWN');

@@ -19,6 +19,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent,
+  type ReactNode,
   type TouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
@@ -31,6 +32,7 @@ import { modelRetryNotice, latestModelRetryNotice } from './modelRetryPresentati
 import { failureKindLabel, queueFailureKind, latestNativeTimelineFailure, type CodexFailureKind } from '../../../../shared/codexRunOutcome';
 import { FocusModeDialog } from './FocusModeDialog';
 import { WorkModeStatus } from './WorkModeStatus';
+import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -113,6 +115,7 @@ import {
   Menu,
   MessageSquareShare,
   Moon,
+  PanelLeft,
   Pause,
   Paperclip,
   Palette,
@@ -13459,6 +13462,7 @@ function ModePickerDialog({
   workModesError,
   onOpenWorkMode,
   onReloadWorkModes,
+  workFrameControl,
   isProfessionalModeSelected,
   isAnnotationsModeSelected,
   isGoalModeSelected,
@@ -13498,6 +13502,7 @@ function ModePickerDialog({
   workModesError: string | null;
   onOpenWorkMode: (kind: WorkModeKind) => void;
   onReloadWorkModes: () => void;
+  workFrameControl: ReactNode;
   isProfessionalModeSelected: boolean;
   isAnnotationsModeSelected: boolean;
   isGoalModeSelected: boolean;
@@ -13668,6 +13673,8 @@ function ModePickerDialog({
               <GitBranch className="h-4 w-4" />
             </div>
           </button>
+
+          {workFrameControl}
 
           <button
             type="button"
@@ -15723,6 +15730,7 @@ export function CodexMobileApp() {
   const [isUploading, setIsUploading] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isHeaderActionsOpen, setIsHeaderActionsOpen] = useState(false);
+  const [isWorkFrameOpen, setIsWorkFrameOpen] = useState(false);
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [isAdditionsMenuOpen, setIsAdditionsMenuOpen] = useState(false);
   const [isAnchorManagerOpen, setIsAnchorManagerOpen] = useState(false);
@@ -23651,7 +23659,40 @@ export function CodexMobileApp() {
           >
             <LayoutGrid className="h-5 w-5" />
           </button>
+          {profileId && currentQueueKey && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsHeaderActionsOpen(false);
+                setIsWorkFrameOpen(open => !open);
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && isWorkFrameOpen) setIsWorkFrameOpen(false);
+              }}
+              className={cn('absolute left-[3.25rem] top-1/2 z-10 inline-flex -translate-y-1/2 items-center gap-2 rounded-full p-2 text-slate-500 transition hover:bg-slate-50 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-500',
+                isWorkFrameOpen && 'bg-indigo-100 text-indigo-700')}
+              title="מצב מסגרת עבודה"
+              aria-label="מצב מסגרת עבודה"
+              aria-expanded={isWorkFrameOpen}
+              aria-controls={isWorkFrameOpen ? WORK_FRAME_PANEL_ID : undefined}
+            >
+              <PanelLeft className="h-5 w-5" />
+              <span className="hidden text-xs font-semibold lg:inline">מסגרת עבודה</span>
+            </button>
+          )}
         </header>
+
+        {isWorkFrameOpen && profileId && currentQueueKey && (
+          <WorkFramePanel
+            serverId={serverId}
+            profileId={profileId}
+            sessionKey={currentQueueKey}
+            request={fetchJsonForServer}
+            workspaceDirectory={activeComposerCwd ?? undefined}
+            onClose={() => setIsWorkFrameOpen(false)}
+            onOpenFile={handleOpenFilePreview}
+          />
+        )}
 
         {isHeaderActionsOpen && (
           <>
@@ -25810,6 +25851,10 @@ export function CodexMobileApp() {
         workModesError={workModes.error}
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
+        workFrameControl={profileId && currentQueueKey ? <WorkFrameModeControl
+          serverId={serverId} profileId={profileId} sessionKey={currentQueueKey} request={fetchJsonForServer}
+          onOpen={() => { setIsModePickerDialogOpen(false); setIsWorkFrameOpen(true); }}
+        /> : null}
         isProfessionalModeSelected={isProfessionalModeSelected}
         isAnnotationsModeSelected={isAnnotationsModeSelected}
         isGoalModeSelected={isGoalModeSelected}

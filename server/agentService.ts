@@ -1,4 +1,6 @@
 import { CODEX_APP_CONFIG, type AppProvider } from './config.js';
+import { buildWorkFramePrompt } from './codexWorkFrameRuntime.js';
+import { workFrames, type WorkFrameScope } from './sessionWorkFrame.js';
 import { randomUUID } from 'node:crypto';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
@@ -531,6 +533,7 @@ async function runAdmittedAgentPrompt(
     uxMode?: CodexSessionUxMode | null;
     uxModeProfileId?: string | null;
     uxModeSessionKey?: string | null;
+    workFrameScope?: WorkFrameScope;
     onSessionStarted?: ProviderSessionStartedHandler;
     finalNotification?: {
       profileId?: string | null;
@@ -550,6 +553,17 @@ async function runAdmittedAgentPrompt(
   const beforeDetail = sessionId
     ? await getAgentSessionDetail(sessionId, profile.id, { tail: 80 }).catch(() => null)
     : null;
+  const frameScope = options.workFrameScope ?? (sessionId ? { profileId: profile.id, sessionKey: sessionId } : null);
+  const framePrompt = frameScope && await buildWorkFramePrompt(frameScope, profile.id).catch(() => {
+    console.warn('[work-frame] Could not prepare the conversation tool.');
+    return 'Work Frame is unavailable for this turn. Continue normally; do not claim that a deliverable was saved there.';
+  });
+  const effectivePrompt = framePrompt ? `${prompt}\n\n${framePrompt}` : prompt;
+  const rebindFrame = async (target: string) => {
+    if (frameScope) await workFrames.rebind(frameScope.profileId, frameScope.sessionKey, target).catch(() => {
+      console.warn('[work-frame] Could not move the frame to the resumed conversation.');
+    });
+  };
   const baselineEntryIds = new Set(beforeDetail?.timeline.map((entry) => entry.id) || []);
   const capture = await beginSessionChangeCapture({
     provider: profile.provider,
@@ -563,6 +577,7 @@ async function runAdmittedAgentPrompt(
     cwd: resolvedCwd,
     onSessionStarted: async (nextSessionId: string) => {
       startedSessionId = nextSessionId;
+      await rebindFrame(nextSessionId);
       await options.onSessionStarted?.(nextSessionId);
     },
   };
@@ -570,12 +585,13 @@ async function runAdmittedAgentPrompt(
   try {
     let result: Pick<AgentRunResult, 'sessionId' | 'finalMessage'>;
     if (profile.provider === 'claude') {
-      result = await runClaudePrompt(prompt, sessionId, profile.id, attachments, providerRunOptions);
+      result = await runClaudePrompt(effectivePrompt, sessionId, profile.id, attachments, providerRunOptions);
     } else if (profile.provider === 'gemini') {
-      result = await runGeminiPrompt(prompt, sessionId, profile.id, attachments, providerRunOptions);
+      result = await runGeminiPrompt(effectivePrompt, sessionId, profile.id, attachments, providerRunOptions);
     } else {
-      result = await runCodexPrompt(prompt, sessionId, profile.id, attachments, providerRunOptions);
+      result = await runCodexPrompt(effectivePrompt, sessionId, profile.id, attachments, providerRunOptions);
     }
+    if (startedSessionId !== result.sessionId) await rebindFrame(result.sessionId);
 
     const afterDetail = await getAgentSessionDetail(result.sessionId, profile.id, { tail: 160 }).catch(() => null);
     const entryId = afterDetail ? resolveLatestAssistantEntryId(afterDetail, baselineEntryIds) : null;

@@ -13,6 +13,7 @@ for (const directory of directories) {
   await cp(path.join(appRoot, 'server', directory), path.join(appRoot, 'dist', directory),
     { recursive: true, force: true });
 }
+await cp(path.join(appRoot, 'skills/code-ai-work-frame'), path.join(appRoot, 'dist/skills/code-ai-work-frame'), { recursive: true });
 // Keep runtime siblings and their relative imports together, including the
 // canonical broker. Tests are source inputs, not shipped runtime programs.
 for (const entry of await readdir(path.join(appRoot, 'server'), { withFileTypes: true })) {

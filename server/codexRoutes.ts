@@ -326,10 +326,13 @@ import {
 import { createWorkModeRouter } from './codexWorkModeRoutes.js';
 import { createServerStatusRouter } from './serverStatusRoutes.js';
 import { createSessionDecisionBoardRouter } from './sessionDecisionBoardRoutes.js';
+import { createWorkFrameRouter } from './codexWorkFrameRoutes.js';
+import { workFrames } from './sessionWorkFrame.js';
 
 const router = Router();
 router.use(createServerStatusRouter(requireCodexAccess));
 router.use(createWorkModeRouter(requireCodexAccess, resolveCodexQueueSessionId));
+router.use(createWorkFrameRouter(requireCodexAccess, findConfiguredProfile, resolveCodexQueueSessionId));
 router.use(createSessionDecisionBoardRouter({
   requireAccess: requireCodexAccess,
   findProfile: findConfiguredProfile,
@@ -1284,6 +1287,7 @@ async function deleteSessionMetadata(profileId: string, sessionId: string) {
     deleteSessionConversationSearchMode(profileId, sessionId),
     deleteSessionFocusMode(profileId, sessionId),
     deleteSessionFlowMode(profileId, sessionId),
+    workFrames.remove({ profileId, sessionKey: sessionId }),
     deleteSessionPersonalChromeMode(profileId, sessionId),
     deleteSessionPhoneMode(profileId, sessionId),
     deleteSessionFinalNotificationPreference(profileId, sessionId),
@@ -6822,6 +6826,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
         phoneMode: sessionPhoneMode,
         phoneModeProfileId: visibleProfileId,
         phoneModeSessionKey: supportSessionKey,
+        workFrameScope: { profileId: visibleProfileId, sessionKey: supportSessionKey },
         finalNotification: {
           profileId: visibleProfileId,
           sessionKey: supportSessionKey,

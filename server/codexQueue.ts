@@ -2597,6 +2597,7 @@ async function processQueueItem(item: CodexQueueItem, deploymentAdmission: { rel
         uxMode: item.uxMode,
         uxModeProfileId: item.sourceProfileId || item.profileId,
         uxModeSessionKey: resolvedSessionId || item.queueKey,
+        workFrameScope: { profileId: item.sourceProfileId || item.profileId, sessionKey: resolvedSessionId || item.queueKey },
         finalNotification: {
           profileId: item.sourceProfileId || item.profileId,
           sessionKey: resolvedSessionId || item.queueKey,

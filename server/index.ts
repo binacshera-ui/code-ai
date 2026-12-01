@@ -16,6 +16,7 @@ import { CODEX_APP_CONFIG } from './config.js';
 import { createIncidentRemoteGateway } from './incidentRemoteGateway.js';
 import { requestIncidentJson } from './incidentDecisionCenter.js';
 import { createWorkModeControlHandler } from './codexWorkModeRoutes.js';
+import { createWorkFrameControlHandler } from './codexWorkFrameRoutes.js';
 import { shutdownCodexQueueWorker, startCodexQueueWorker, ownsCodexQueueNativeFailure } from './codexQueue.js';
 import { readCodexNativeFailures } from './codexNativeFailureObserver.js';
 import { invalidateCodexModelCatalogCache, observeCodexNativeFailure } from './codexService.js';
@@ -234,6 +235,7 @@ app.use('/api/codex/remote-incidents/:serverId', createIncidentRemoteGateway({ r
 // This local-only endpoint owns its own per-run capability. Do not require the
 // sidecar's host token or proxy it to a selected remote server.
 app.post('/api/codex/work-mode-control', createWorkModeControlHandler());
+app.post('/api/codex/work-frame-control', createWorkFrameControlHandler());
 app.use('/api/codex', requireRemoteAgentToken);
 app.use('/api/codex', createRemoteHostProxyMiddleware(requireCodexAccess));
 app.use('/api/codex', createSubscriptionQuotaStopRouter(requireCodexAccess));
