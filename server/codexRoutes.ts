@@ -375,7 +375,7 @@ function isPathInside(rootPath: string, targetPath: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-function requireSupportWebhookAccess(req: Request, res: Response, next: NextFunction) {
+async function requireSupportWebhookAccess(req: Request, res: Response, next: NextFunction) {
   if (SUPPORT_WEBHOOK_TOKEN) {
     const incoming = typeof req.headers['x-code-ai-support-token'] === 'string'
       ? req.headers['x-code-ai-support-token']
@@ -392,7 +392,7 @@ function requireSupportWebhookAccess(req: Request, res: Response, next: NextFunc
     return;
   }
 
-  requireCodexAccess(req, res, next);
+  return requireCodexAccess(req, res, next);
 }
 
 async function appendClientCrashLog(entry: Record<string, unknown>) {

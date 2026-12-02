@@ -683,6 +683,7 @@ export function isProtectedCodexDeploymentHttpRequest(method, requestPath) {
 export function createCodexDeploymentHttpTracker(authority) {
   const requests = new WeakMap();
   let active = 0;
+  let nextDrainWarningAt = 0;
   authority.registerParticipant('http-writes', () => ({ ready: true, active }));
 
   function refuse(res, next, error) {
@@ -701,18 +702,38 @@ export function createCodexDeploymentHttpTracker(authority) {
     const requestPath = String(req.originalUrl || req.path || '').split('?')[0];
     if (!isProtectedCodexDeploymentHttpRequest(req.method, requestPath)) return null;
     const ticket = authority.acquireHttpAdmission();
-    current = { ticket: null, waiting: null, handlers: 0,
+    current = { ticket: null, waiting: null, handlers: 0, startedAt: Date.now(), drainWarning: null,
       closed: Boolean(res.writableEnded || res.destroyed), finished: false };
     requests.set(req, current);
     const releaseIfSettled = () => {
       if (!current.ticket || !current.closed || current.handlers !== 0 || current.finished) return;
       current.finished = true;
+      if (current.drainWarning) clearTimeout(current.drainWarning);
       current.ticket.release();
       active -= 1;
       if (requests.get(req) === current) requests.delete(req);
     };
     current.releaseIfSettled = releaseIfSettled;
-    const closed = () => { current.closed = true; releaseIfSettled(); };
+    const closed = () => {
+      current.closed = true;
+      releaseIfSettled();
+      if (!current.handlers || current.drainWarning) return;
+      current.drainWarning = setTimeout(() => {
+        const now = Date.now();
+        if (current.finished || !current.handlers || now < nextDrainWarningAt) return;
+        nextDrainWarningAt = now + 30_000;
+        const route = req.route?.path;
+        console.warn('[code-ai-http-drain] response ended before handlers settled', {
+          method: /^[A-Z]{3,8}$/.test(req.method || '') ? req.method : 'unknown',
+          route: typeof route === 'string' && route.length <= 160 ? route : 'unmatched',
+          startedAt: current.startedAt,
+          elapsedMs: now - current.startedAt,
+          status: res.statusCode,
+          handlers: current.handlers,
+        });
+      }, 5_000);
+      current.drainWarning.unref();
+    };
     res.once('finish', closed);
     res.once('close', closed);
     req.once('aborted', closed);
