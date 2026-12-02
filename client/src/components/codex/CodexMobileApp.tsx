@@ -15731,6 +15731,8 @@ export function CodexMobileApp() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isHeaderActionsOpen, setIsHeaderActionsOpen] = useState(false);
   const [isWorkFrameOpen, setIsWorkFrameOpen] = useState(false);
+  const [workFrameServer, setWorkFrameServer] = useState<string | null>(null);
+  const workFrameAvailable = workFrameServer === serverId;
   const [isScheduleOpen, setIsScheduleOpen] = useState(false);
   const [isAdditionsMenuOpen, setIsAdditionsMenuOpen] = useState(false);
   const [isAnchorManagerOpen, setIsAnchorManagerOpen] = useState(false);
@@ -16165,13 +16167,13 @@ export function CodexMobileApp() {
       .filter((value): value is string => Boolean(value))
   ), [queueItems]);
   const sessionReadApi = useMemo(() => ({
-    read: async (): Promise<SessionReadSnapshot> => {
+    read: async (signal: AbortSignal): Promise<SessionReadSnapshot> => {
       if (!profileId) return { viewed: {}, completions: {}, activity: {} };
       const profile = encodeURIComponent(profileId);
       return readSessionSnapshot(
         profileId,
-        () => fetchJsonForServer(serverId, `/api/codex/session-read-state?profile=${profile}&view=summary`),
-        () => fetchJsonForServer(serverId, `/api/codex/queue/items?profile=${profile}`),
+        () => fetchJsonForServer(serverId, `/api/codex/session-read-state?profile=${profile}&view=summary`, { signal }),
+        () => fetchJsonForServer(serverId, `/api/codex/queue/items?profile=${profile}`, { signal }),
       );
     },
     mark: (sessionId: string, completedAt: number) => fetchJsonForServer<{ viewedThrough: number }>(
@@ -16227,6 +16229,7 @@ export function CodexMobileApp() {
     scope: `${serverId}:${profileId}`,
     api: sessionReadApi,
     liveActivity: liveSessionActivity,
+    historyVisible: isSidebarOpen,
     sessions,
     selectedSession: selectedSession?.id === selectedSessionId ? selectedSession : null,
     viewport: mainScrollElement,
@@ -17498,7 +17501,7 @@ export function CodexMobileApp() {
 
   async function loadProfiles(nextServerId = serverId) {
     try {
-      const data = await fetchJsonForServer<{ profiles: CodexProfile[] }>(
+      const data = await fetchJsonForServer<{ profiles: CodexProfile[]; workFrame?: boolean }>(
         nextServerId,
         '/api/codex/profiles'
       );
@@ -17506,6 +17509,7 @@ export function CodexMobileApp() {
         return;
       }
       setProfiles(data.profiles);
+      setWorkFrameServer(data.workFrame === true ? nextServerId : null);
       const routeRequestedProfile = initialSessionRouteRef.current?.profileId
         ? data.profiles.find((profile) => profile.id === initialSessionRouteRef.current?.profileId) || null
         : null;
@@ -23660,7 +23664,7 @@ export function CodexMobileApp() {
           >
             <LayoutGrid className="h-5 w-5" />
           </button>
-          {profileId && currentQueueKey && (
+          {workFrameAvailable && profileId && currentQueueKey && (
             <button
               type="button"
               onClick={() => {
@@ -23683,7 +23687,7 @@ export function CodexMobileApp() {
           )}
         </header>
 
-        {isWorkFrameOpen && profileId && currentQueueKey && (
+        {workFrameAvailable && isWorkFrameOpen && profileId && currentQueueKey && (
           <WorkFramePanel
             serverId={serverId}
             profileId={profileId}
@@ -25852,7 +25856,7 @@ export function CodexMobileApp() {
         workModesError={workModes.error}
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
-        workFrameControl={profileId && currentQueueKey ? <WorkFrameModeControl
+        workFrameControl={workFrameAvailable && profileId && currentQueueKey ? <WorkFrameModeControl
           serverId={serverId} profileId={profileId} sessionKey={currentQueueKey} request={fetchJsonForServer}
           onOpen={() => { setIsModePickerDialogOpen(false); setIsWorkFrameOpen(true); }}
         /> : null}

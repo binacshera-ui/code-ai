@@ -1849,7 +1849,7 @@ router.get('/profiles', requireCodexAccess, async (_req, res) => {
     const mode = readRequestedMode((_req as any).query?.mode);
     const allProfiles = await getAvailableProfiles();
     const profiles = mode ? filterProfilesByMode(allProfiles, mode) : allProfiles;
-    res.json({ profiles });
+    res.json({ profiles, workFrame: true });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load Codex profiles' });
   }
