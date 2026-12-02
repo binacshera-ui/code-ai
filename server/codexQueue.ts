@@ -3257,25 +3257,31 @@ export async function enqueueCodexQueueItem(input: EnqueueCodexQueueInput): Prom
     ? input.clientRequestId.trim()
     : null;
 
-  if (clientRequestId) {
-    const existingItem = state.items.find((item) => (
+  const findExistingAdmission = () => clientRequestId
+    ? state.items.find((item) => (
       item.profileId === input.profileId
       && item.clientRequestId === clientRequestId
-    ));
-
-    if (existingItem) {
-      // A parallel request may observe the in-memory item while the original
-      // request is still awaiting its commit. Dedupe is not a durability bypass.
-      await persistState();
-      pendingInputCommitIds.delete(existingItem.id);
-      return cloneQueueItem(existingItem);
-    }
-  }
+    ))
+    : undefined;
+  const confirmExistingAdmission = async (item: CodexQueueItem) => {
+    // A concurrent request can see the item while its first commit is pending.
+    await persistState();
+    pendingInputCommitIds.delete(item.id);
+    return cloneQueueItem(item);
+  };
+  const existingItem = findExistingAdmission();
+  if (existingItem) return confirmExistingAdmission(existingItem);
 
   const subscriptionProfile = CODEX_APP_CONFIG.profiles.find(profile => profile.id === input.profileId);
   if (!input.saveAsDraft && subscriptionProfile) {
     await assertSubscriptionQuotaAllowed(subscriptionProfile, { model: input.model });
   }
+
+  // Another request may have admitted this identity during the quota check.
+  // Keep the lookup and insertion in the same synchronous section.
+  const concurrentItem = findExistingAdmission();
+  if (concurrentItem) return confirmExistingAdmission(concurrentItem);
+
   const recurrence = input.recurrence
     ? {
       frequency: input.recurrence.frequency,
