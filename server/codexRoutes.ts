@@ -56,6 +56,7 @@ import {
   findCodexQueueRequest,
   listCodexQueueItems,
   listCodexQueueCompletionTimes,
+  readCodexQueueSessionState,
   listCodexQueueWorkspaceItems,
   listCodexQueueHistory,
   resolveCodexQueueSessionId,
@@ -2363,9 +2364,9 @@ router.get('/session-read-state', requireCodexAccess, async (req, res) => {
     const profileId = typeof req.query.profile === 'string' ? req.query.profile : '';
     if (!profileId) throw new Error('Profile is required');
     getProviderForProfile(profileId);
-    const [viewed, completions, sessions] = await Promise.all([
+    const [viewed, { completions, activity }, sessions] = await Promise.all([
       sessionReadReceipts.read(readTerminalOwnerId(req), profileId),
-      listCodexQueueCompletionTimes(profileId),
+      readCodexQueueSessionState(profileId, req.query.view === 'summary'),
       listAgentSessions(profileId),
     ]);
     // Native CLI runs do not necessarily have a queue record. Reading the
@@ -2377,7 +2378,7 @@ router.get('/session-read-state', requireCodexAccess, async (req, res) => {
       }
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ viewed, completions });
+    res.json({ viewed, completions, ...(activity ? { activity } : {}) });
   } catch (error: any) {
     res.status(400).json({ error: error.message || 'Failed to read session view state' });
   }
@@ -2395,7 +2396,7 @@ router.post('/sessions/:sessionId/viewed', requireCodexAccess, async (req, res) 
     const effectiveProfile = await resolveEffectiveProfileIdForSession(profileId, sessionId);
     const [session, completions] = await Promise.all([
       getAgentSessionDetail(sessionId, effectiveProfile, { tail: 120 }),
-      listCodexQueueCompletionTimes(profileId),
+      listCodexQueueCompletionTimes(profileId, sessionId),
     ]);
     const timelineCompletion = Math.max(0, ...session.timeline
       .filter(entry => (entry.entryType === 'message' && entry.kind === 'final') || entry.status === 'completed')
@@ -2948,6 +2949,12 @@ router.delete('/sessions/:sessionId', requireCodexAccess, async (req, res) => {
 router.get('/sessions/:sessionId/events', requireCodexAccess, async (req, res) => {
   let closeSubscription: (() => void) | null = null;
   let heartbeat: NodeJS.Timeout | null = null;
+  const closeStream = () => {
+    if (heartbeat) clearInterval(heartbeat);
+    closeSubscription?.();
+    heartbeat = null;
+    closeSubscription = null;
+  };
 
   try {
     const requestedSessionId = readRouteParam(req.params.sessionId);
@@ -2972,16 +2979,26 @@ router.get('/sessions/:sessionId/events', requireCodexAccess, async (req, res) =
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const sendEvent = (event: string, payload: unknown) => {
-      if (res.writableEnded || res.destroyed) return;
-      res.write(`event: ${event}\n`);
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    res.once('close', closeStream);
+    const maxPendingStreamBytes = 512 * 1024;
+    const sendFrame = (frame: string): boolean => {
+      if (res.writableEnded || res.destroyed) return false;
+      if (res.writableLength + Buffer.byteLength(frame) > maxPendingStreamBytes) {
+        closeStream();
+        res.destroy();
+        return false;
+      }
+      res.write(frame);
+      return true;
     };
+    const sendEvent = (event: string, payload: unknown) => (
+      sendFrame(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+    );
 
     let snapshotGeneration = 0;
     const sendLatestSnapshot = (revision: unknown) => {
       const generation = ++snapshotGeneration;
-      sendEvent('session-changed', revision);
+      if (!sendEvent('session-changed', revision)) return;
       void getAgentSessionDetail(sessionId, profileId, { tail: 120 })
         .then((session) => {
           if (generation === snapshotGeneration) {
@@ -3026,24 +3043,15 @@ router.get('/sessions/:sessionId/events', requireCodexAccess, async (req, res) =
       sendLatestSnapshot
     );
     closeSubscription = subscription.close;
-    sendEvent('ready', subscription.initialRevision);
+    if (!sendEvent('ready', subscription.initialRevision)) {
+      closeStream();
+      return;
+    }
 
-    heartbeat = setInterval(() => {
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(': keep-alive\n\n');
-      }
-    }, 15_000);
+    heartbeat = setInterval(() => { sendFrame(': keep-alive\n\n'); }, 15_000);
     heartbeat.unref?.();
-
-    req.once('close', () => {
-      if (heartbeat) clearInterval(heartbeat);
-      closeSubscription?.();
-      heartbeat = null;
-      closeSubscription = null;
-    });
   } catch (error: any) {
-    if (heartbeat) clearInterval(heartbeat);
-    closeSubscription?.();
+    closeStream();
     if (!res.headersSent) {
       res.status(404).json({ error: error.message || 'Session was not found' });
       return;

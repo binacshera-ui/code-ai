@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import { SessionReadReceiptStore, latestCompletionTimes } from './codexSessionReadState.js';
+import { readSessionSnapshot } from '../client/src/components/codex/useSessionUnread.js';
 import { canAcknowledgeCompletion, collectSessionActivity, hasUnreadCompletion, mergeSessionActivity } from '../client/src/components/codex/sessionUnread.js';
 
 test('completion receipts survive reloads, isolate viewers/profiles and cannot hide newer results', async t => {
@@ -69,4 +70,32 @@ test('fresh sidebar completion overrides stale running state, but a new live run
   assert.equal(mergeSessionActivity(finished, stale).session.busy, false);
   const resumed = collectSessionActivity([{ ...row, startedAt: '2026-09-06T07:00:00Z', updatedAt: '2026-09-06T07:00:00Z' }], 'one');
   assert.equal(mergeSessionActivity(finished, resumed).session.busy, true);
+});
+
+
+test('current agents answer read state without requesting queue items, including an empty profile', async () => {
+  const snapshot = {
+    viewed: { viewedEarlier: 20 },
+    completions: { anotherSession: { completedAt: 50, startedAt: 25 } },
+    activity: {},
+  };
+  assert.deepEqual(await readSessionSnapshot('one', async () => snapshot, async () => {
+    assert.fail('Current agents provide authoritative queue activity in the same response');
+  }), snapshot);
+});
+
+test('older remote agents keep queue-derived badges while their read-state response lacks activity', async () => {
+  const readState = { viewed: {}, completions: {} };
+  const items = [{
+    profileId: 'legacy', sessionId: 'session', queueKey: 'draft:session', status: 'failed',
+    startedAt: '2026-09-06T05:00:00Z', completedAt: '2026-09-06T05:01:00Z', updatedAt: '2026-09-06T05:01:00Z',
+  }];
+  let requests = 0;
+  const state = await readSessionSnapshot('legacy', async () => readState, async () => {
+    requests++;
+    return { items };
+  });
+  assert.equal(requests, 1);
+  assert.deepEqual(state.activity, collectSessionActivity(items, 'legacy'));
+  assert.equal(hasUnreadCompletion({ completedAt: Date.parse('2026-09-06T05:00:30Z'), startedAt: 1 }, 0, state.activity.session), false);
 });

@@ -38,7 +38,7 @@ import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
 import { activeWorkModeLabels, type WorkModeKind, type WorkModePreferences } from './workModePreferences';
 import { createScopedPreferenceRequests } from './scopedPreferenceRequests';
-import { useSessionUnread, type SessionReadSnapshot } from './useSessionUnread';
+import { readSessionSnapshot, useSessionUnread, type SessionReadSnapshot } from './useSessionUnread';
 import { ActiveTaskChips } from './ActiveTaskChips';
 import { SendPromptButton } from './SendPromptButton';
 import { UserInputQuestionCard } from './UserInputQuestionCard';
@@ -16167,11 +16167,12 @@ export function CodexMobileApp() {
   const sessionReadApi = useMemo(() => ({
     read: async (): Promise<SessionReadSnapshot> => {
       if (!profileId) return { viewed: {}, completions: {}, activity: {} };
-      const [readState, queue] = await Promise.all([
-        fetchJsonForServer<Omit<SessionReadSnapshot, 'activity'>>(serverId, `/api/codex/session-read-state?profile=${encodeURIComponent(profileId)}`),
-        fetchJsonForServer<{ items: CodexQueueServerItem[] }>(serverId, `/api/codex/queue/items?profile=${encodeURIComponent(profileId)}`),
-      ]);
-      return { ...readState, activity: collectSessionActivity(queue.items, profileId) };
+      const profile = encodeURIComponent(profileId);
+      return readSessionSnapshot(
+        profileId,
+        () => fetchJsonForServer(serverId, `/api/codex/session-read-state?profile=${profile}&view=summary`),
+        () => fetchJsonForServer(serverId, `/api/codex/queue/items?profile=${profile}`),
+      );
     },
     mark: (sessionId: string, completedAt: number) => fetchJsonForServer<{ viewedThrough: number }>(
       serverId,

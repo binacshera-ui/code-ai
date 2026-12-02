@@ -3296,12 +3296,62 @@ function buildCodexSessionRevision(
   };
 }
 
+type CodexSessionChangeListener = (revision: CodexSessionRevision) => void;
+type CodexSessionChangeSubscription = { initialRevision: CodexSessionRevision; close: () => void };
+interface CodexSessionWatcher {
+  current: CodexSessionRevision | null;
+  listeners: Set<CodexSessionChangeListener>;
+  ready: Promise<CodexSessionChangeSubscription>;
+}
+const codexSessionWatchers = new Map<string, CodexSessionWatcher>();
+
 export async function subscribeCodexSessionChanges(
   sessionId: string,
   profileId: string | undefined,
-  onChange: (revision: CodexSessionRevision) => void
-): Promise<{ initialRevision: CodexSessionRevision; close: () => void }> {
+  onChange: CodexSessionChangeListener
+): Promise<CodexSessionChangeSubscription> {
   const profile = resolveProfile(profileId);
+  const key = JSON.stringify([profile.id, sessionId]);
+  let watcher = codexSessionWatchers.get(key);
+  if (!watcher) {
+    const listeners = new Set<CodexSessionChangeListener>();
+    const entry: CodexSessionWatcher = {
+      current: null,
+      listeners,
+      ready: watchCodexSessionChanges(sessionId, profile, revision => {
+        entry.current = revision;
+        for (const listener of listeners) {
+          try { listener(revision); }
+          catch { console.warn('Codex session change listener failed', { profileId: profile.id, sessionId }); }
+        }
+      }).catch(error => {
+        codexSessionWatchers.delete(key);
+        throw error;
+      }),
+    };
+    codexSessionWatchers.set(key, entry);
+    watcher = entry;
+  }
+  // Hold a separate subscription even if two callers share a callback.
+  const listener: CodexSessionChangeListener = revision => onChange(revision);
+  watcher.listeners.add(listener);
+  const owned = await watcher.ready;
+  const shared = watcher;
+  return {
+    initialRevision: shared.current || owned.initialRevision,
+    close() {
+      if (!shared.listeners.delete(listener) || shared.listeners.size) return;
+      codexSessionWatchers.delete(key);
+      owned.close();
+    },
+  };
+}
+
+async function watchCodexSessionChanges(
+  sessionId: string,
+  profile: CodexProfile,
+  onChange: CodexSessionChangeListener,
+): Promise<CodexSessionChangeSubscription> {
   const sessionRecord = await resolveSessionRecord(profile, sessionId);
   if (!sessionRecord) {
     throw new Error(`Session ${sessionId} was not found`);
