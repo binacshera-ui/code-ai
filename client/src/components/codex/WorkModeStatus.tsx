@@ -71,23 +71,57 @@ export function WorkModeStatusView({mode,run,cases,serverId,now,saving,error,onR
   {error&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">{error}</p>}
  </div>;
 }
-export function WorkModeStatus({profileId,sessionKey,serverId,mode,request}:{profileId:string;sessionKey:string|null;serverId:string;mode:WorkModePreferences;request:<T>(serverId:string,input:RequestInfo,init?:RequestInit)=>Promise<T>}){
+export function WorkModeStatus({profileId,sessionKey,serverId,mode,request,activeTurn}:{profileId:string;sessionKey:string|null;serverId:string;mode:WorkModePreferences;activeTurn:boolean;request:<T>(serverId:string,input:RequestInfo,init?:RequestInit)=>Promise<T>}){
  const scope=JSON.stringify([profileId,sessionKey,serverId]),latest=useRef(scope);latest.current=scope;
  const [snapshot,setSnapshot]=useState({scope:'',runs:[] as CodexRationalRun[],cases:[] as WorkModeCase[],error:null as string|null});
  const [saving,setSaving]=useState(false),[now,setNow]=useState(Date.now);
  const [openedScope,setOpenedScope]=useState('');
- useEffect(()=>setOpenedScope(''),[scope]);
- useEffect(()=>{let active=true,busy=false;setSaving(false);
-  async function load(){if(!sessionKey||busy)return;busy=true;
-   try{const [runs,cases]=await Promise.allSettled([request<{runs:CodexRationalRun[]}>(serverId,`/api/codex/work-mode-runs?profileId=${encodeURIComponent(profileId)}&sessionKey=${encodeURIComponent(sessionKey)}`),request<{cases:WorkModeCase[]}>(serverId,'/api/codex/incident-cases')]);
-    if(active&&latest.current===scope)setSnapshot(old=>({scope,runs:runs.status==='fulfilled'?runs.value.runs:old.scope===scope?old.runs:[],cases:cases.status==='fulfilled'?casesForConversation(cases.value.cases,profileId,sessionKey):old.scope===scope?old.cases:[],error:runs.status==='rejected'||cases.status==='rejected'?'עדכון הסטטוס מהשרת נכשל; מוצג המידע האחרון שנקרא.':null}));
-   }finally{busy=false;}}
-  void load();const timer=setInterval(()=>void load(),5_000);return()=>{active=false;clearInterval(timer);};
- },[scope,profileId,sessionKey,serverId,request]);
- const view=snapshot.scope===scope?snapshot:{scope,runs:[],cases:[],error:null};const run=visibleRationalRun(view.runs);
- useEffect(()=>{if(!run?.deadlineAt||run.finishedAt)return;const timer=setInterval(()=>setNow(Date.now()),1_000);return()=>clearInterval(timer);},[run?.runId,run?.deadlineAt,run?.finishedAt]);
+ const open = openedScope === scope;
+ useEffect(() => { setOpenedScope(''); setSaving(false); }, [scope]);
+ useEffect(() => {
+  if (!sessionKey) return;
+  const controller = new AbortController();
+  let busy = false;
+  const load = async () => {
+   if (busy || controller.signal.aborted || document.visibilityState !== 'visible') return;
+   busy = true;
+   try {
+    const query = new URLSearchParams({ profileId, sessionKey });
+    const [runs, cases] = await Promise.allSettled([
+     request<{ runs: CodexRationalRun[] }>(serverId, `/api/codex/work-mode-runs?${query}`, { signal: controller.signal }),
+     request<{ cases: WorkModeCase[] }>(serverId, `/api/codex/incident-cases?${query}`, { signal: controller.signal }),
+    ]);
+    if (!controller.signal.aborted && latest.current === scope) setSnapshot(old => ({
+     scope,
+     runs: runs.status === 'fulfilled' ? runs.value.runs : old.scope === scope ? old.runs : [],
+     cases: cases.status === 'fulfilled' ? casesForConversation(cases.value.cases, profileId, sessionKey) : old.scope === scope ? old.cases : [],
+     error: runs.status === 'rejected' || cases.status === 'rejected' ? 'עדכון הסטטוס מהשרת נכשל; מוצג המידע האחרון שנקרא.' : null,
+    }));
+   } finally { busy = false; }
+  };
+  const refresh = () => void load();
+  refresh();
+  const observing = open || (activeTurn && (mode.rationalEnabled || mode.decisionEnabled));
+  const timer = observing ? window.setInterval(refresh, 5_000) : null;
+  document.addEventListener('visibilitychange', refresh);
+  window.addEventListener('focus', refresh);
+  return () => {
+   controller.abort();
+   if (timer !== null) window.clearInterval(timer);
+   document.removeEventListener('visibilitychange', refresh);
+   window.removeEventListener('focus', refresh);
+  };
+ }, [scope, profileId, sessionKey, serverId, request, open, activeTurn, mode.rationalEnabled, mode.decisionEnabled]);
+ const view = snapshot.scope === scope ? snapshot : { scope, runs: [], cases: [], error: null };
+ const run = visibleRationalRun(view.runs);
+ useEffect(() => {
+  if (!open || !run?.deadlineAt || run.finishedAt) return;
+  setNow(Date.now());
+  const timer = setInterval(() => setNow(Date.now()), 1_000);
+  return () => clearInterval(timer);
+ }, [open, run?.runId, run?.deadlineAt, run?.finishedAt]);
  async function release(){if(!run||saving)return;setSaving(true);try{const data=await request<{run:CodexRationalRun}>(serverId,`/api/codex/work-mode-runs/${encodeURIComponent(run.runId)}/release`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({profileId,sessionKey})});if(latest.current===scope)setSnapshot(s=>({...s,runs:s.runs.map(r=>r.runId===data.run.runId?data.run:r),error:null}));}catch(e:any){if(latest.current===scope)setSnapshot(s=>({...s,error:e.message}));}finally{if(latest.current===scope)setSaving(false);}}
- return <WorkModeLauncher mode={mode} run={run} cases={view.cases} error={view.error} open={openedScope===scope} onOpenChange={open=>setOpenedScope(open?scope:'')}>
+ return <WorkModeLauncher mode={mode} run={run} cases={view.cases} error={view.error} open={open} onOpenChange={open=>setOpenedScope(open?scope:'')}>
   <WorkModeStatusView mode={mode} run={run} cases={view.cases} serverId={serverId} now={now} saving={saving} error={view.error} onRelease={()=>void release()}/>
  </WorkModeLauncher>;
 }

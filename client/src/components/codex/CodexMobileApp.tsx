@@ -16107,7 +16107,8 @@ export function CodexMobileApp() {
     || servers.find((server) => server.id === LOCAL_SERVER_ID)
     || null;
   const currentProfile = visibleProfiles.find((profile) => profile.id === profileId) || null;
-  const workModes = useSessionWorkModes(serverId, profileId, currentQueueKey, currentProfile?.provider === 'codex', fetchJsonForServer);
+  const workModes = useSessionWorkModes(serverId, profileId, currentQueueKey, currentProfile?.provider === 'codex', fetchJsonForServer,
+    isModePickerDialogOpen || isFocusModeDialogOpen);
   const workModeNames = currentProfile?.provider === 'codex' && workModes.loaded ? activeWorkModeLabels(workModes.mode) : [];
   const designGeminiProfiles = useMemo<DesignModeProfileOption[]>(
     () => profiles
@@ -24144,8 +24145,8 @@ export function CodexMobileApp() {
         >
           <div className="px-4 pb-4">
             {conversationRetryNotice && <div className="mb-3"><ModelRetryNotice notice={conversationRetryNotice} /></div>}
-            {currentProfile?.provider === 'codex' && <WorkModeStatus profileId={profileId} sessionKey={currentQueueKey} mode={workModes.mode}
-              serverId={serverId} request={fetchJsonForServer} />}
+            {currentProfile?.provider === 'codex' && <WorkModeStatus profileId={profileId} sessionKey={selectedSessionId || (currentSessionActiveQueueCount > 0 ? currentQueueKey : null)} mode={workModes.mode}
+              activeTurn={currentSessionActiveQueueCount > 0} serverId={serverId} request={fetchJsonForServer} />}
             {error && (
               <div className="mb-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                 {error}
