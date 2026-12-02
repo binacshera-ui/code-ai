@@ -7428,10 +7428,14 @@ router.get('/incident-center', requireCodexAccess, async (_req, res) => {
 
 router.get('/incident-cases', requireCodexAccess, async (req, res) => {
   try {
+    const profileId = readIncidentString(req.query.profileId);
+    const sessionKey = readIncidentString(req.query.sessionKey);
     const cases = await incidentDecisionCenter.listCases({
       status: readIncidentString(req.query.status),
     });
-    res.json({ cases });
+    res.json({ cases: profileId && sessionKey
+      ? cases.filter(entry => entry.investigatorProfileId === profileId && entry.investigatorSessionId === sessionKey)
+      : cases });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'טעינת תיקי ההכרעה נכשלה.' });
   }
