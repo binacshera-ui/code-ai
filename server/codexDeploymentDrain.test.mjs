@@ -356,8 +356,11 @@ test('source queue preserves queued/scheduled work and reserves tickets at launc
   assert.ok(/registerCodexDeploymentDrainParticipant\('queue'/.test(source), 'queue participant registered');
   assert.ok(/pendingPersistWrites > 0/.test(source), 'durable writes tracked');
   assert.ok(/Number\(workerTickInFlight\) \+ Number\(stopPolicyRefreshPromise !== null\)/.test(source), 'worker and stop-policy promises tracked');
-  assert.ok(/deploymentAdmission,[\s\S]{0,1200}runId: item\.id/.test(source), 'queue passes actual admission ticket to provider');
-  assert.ok(/if \(isCodexDeploymentDrainSealed\(\)\) return;\s+await refreshQueueState\(\);/.test(source), 'sealed queue avoids housekeeping writes');
+  const run = source.slice(source.indexOf('const result = await runAgentPrompt('), source.indexOf('const result = await runAgentPrompt(') + 6000);
+  assert.ok(/\{\s*deploymentAdmission,/.test(run), 'queue passes actual admission ticket to provider');
+  const tick = source.slice(source.indexOf('async function tickWorker('), source.indexOf('function scheduleImmediateTick('));
+  const fence = tick.indexOf('if (isCodexDeploymentDrainSealed()) return;');
+  assert.ok(fence >= 0 && fence < tick.indexOf('await scheduleCodexCapacityContinuation(') && fence < tick.indexOf('await refreshQueueState()'), 'sealed queue avoids housekeeping writes');
 });
 
 function mockHttp(method = 'POST', requestPath = '/api/codex/queue/items') {
@@ -400,6 +403,22 @@ test('HTTP mutations accepted during drain settle before seal, then retry withou
   assert.equal(second.res.body.retryable, true);
   assert.equal(second.res.headers['Retry-After'], '2');
   assert.equal(calls, 1);
+});
+
+test('a settled authorization denial releases the protected request without invoking its handler', async (t) => {
+  const { authority } = fixture(t);
+  const tracker = createCodexDeploymentHttpTracker(authority);
+  const credentialCheck = async (_req, res, _next) => {
+    res.status(403).json({ denied: true });
+  };
+  const middleware = { handle: async (req, res, next) => credentialCheck(req, res, next) };
+  tracker.wrapHandlers({ stack: [{ route: { stack: [middleware] } }] });
+  const request = mockHttp();
+  tracker.middleware(request.req, request.res, () => {});
+  assert.equal(tracker.getActiveCount(), 1);
+  await middleware.handle(request.req, request.res, () => assert.fail('denied authorization reached the handler'));
+  assert.equal(request.res.statusCode, 403);
+  assert.equal(tracker.getActiveCount(), 0);
 });
 
 test('aborted sockets remain tracked until the real async handler and persistence settle', async (t) => {
