@@ -24,7 +24,7 @@ export async function readSessionSnapshot(
 }
 
 interface ReadApi {
-  read(): Promise<SessionReadSnapshot>;
+  read(signal: AbortSignal): Promise<SessionReadSnapshot>;
   mark(sessionId: string, completedAt: number): Promise<{ viewedThrough: number }>;
 }
 interface SessionSummary {
@@ -32,7 +32,7 @@ interface SessionSummary {
   lastCompletedAt?: string | null;
 }
 
-export function useSessionUnread({ scope, api, sessions, selectedSession, viewport, blocked, liveActivity }: {
+export function useSessionUnread({ scope, api, sessions, selectedSession, viewport, blocked, liveActivity, historyVisible }: {
   scope: string;
   api: ReadApi;
   sessions: SessionSummary[];
@@ -40,20 +40,26 @@ export function useSessionUnread({ scope, api, sessions, selectedSession, viewpo
   viewport: HTMLElement | null;
   blocked: boolean;
   liveActivity: Record<string, SessionActivity>;
+  historyVisible: boolean;
 }): Set<string> {
   const [snapshot, setSnapshot] = useState<SessionReadSnapshot & { scope: string; ready: boolean }>({ scope, viewed: {}, completions: {}, activity: {}, ready: false });
   // Never flash historical badges before both receipts and current activity load.
   const current = snapshot.scope === scope && snapshot.ready ? snapshot : null;
 
+  const selectedSessionId = selectedSession?.id;
+  const selectedCompletionAt = selectedSession?.lastCompletedAt;
+  const selectedQueueUpdate = selectedSessionId ? liveActivity[selectedSessionId]?.latestUpdatedAt : undefined;
   useEffect(() => {
-    let disposed = false;
+    if (!historyVisible && !selectedSessionId) return;
+
+    const controller = new AbortController();
     let reading = false;
     const refresh = async () => {
-      if (reading || document.visibilityState !== 'visible') return;
+      if (reading || controller.signal.aborted || document.visibilityState !== 'visible') return;
       reading = true;
       try {
-        const next = await api.read();
-        if (!disposed) setSnapshot(previous => {
+        const next = await api.read(controller.signal);
+        if (!controller.signal.aborted) setSnapshot(previous => {
           const viewed = { ...next.viewed };
           if (previous.scope === scope) {
             for (const [id, time] of Object.entries(previous.viewed)) viewed[id] = Math.max(time, viewed[id] || 0);
@@ -62,21 +68,23 @@ export function useSessionUnread({ scope, api, sessions, selectedSession, viewpo
         });
       } catch {
         // Without fresh activity we cannot assert that a conversation has ended.
-        if (!disposed) setSnapshot(previous => previous.scope === scope ? { ...previous, ready: false } : previous);
+        if (!controller.signal.aborted) setSnapshot(previous => previous.scope === scope ? { ...previous, ready: false } : previous);
       } finally { reading = false; }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
+    // The sidebar can show a completion from any conversation or another
+    // device. An open conversation already gets its own timeline updates.
+    const timer = historyVisible ? window.setInterval(() => void refresh(), 5000) : null;
     const onVisible = () => void refresh();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
+      controller.abort();
+      if (timer !== null) window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, [api, scope]);
+  }, [api, scope, historyVisible, selectedSessionId, selectedCompletionAt, selectedQueueUpdate]);
 
   const completions = useMemo(() => {
     const merged = { ...current?.completions };
