@@ -9,6 +9,7 @@ import { createQueueStateTracker } from './codexQueueStoreTracking.mjs';
 import { selectQueueWorkspaceView, selectQueueHistoryPage, type QueueHistorySummary } from './queueWorkspaceSelection.js';
 import { normalizeCodexModelRetry, type CodexModelRetry } from '../shared/codexModelRetry.js';
 import { latestCompletionTimes, type SessionCompletion } from './codexSessionReadState.js';
+import { collectSessionActivity } from '../shared/sessionQueueActivity.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import {
@@ -1626,31 +1627,8 @@ async function refreshDueItems() {
   }
 }
 
-function hasBlockingPreviousItem(
-  items: readonly CodexQueueItem[],
-  candidate: CodexQueueItem,
-  now: number,
-): boolean {
-  return items.some((item) => {
-    if (item.id === candidate.id) {
-      return false;
-    }
-
-    if (item.queueKey !== candidate.queueKey) {
-      return false;
-    }
-
-    // Saved questions do not reserve a turn or block sent messages.
-    if (item.status === 'draft' || isTerminalStatus(item.status)) {
-      return false;
-    }
-
-    if (item.status === 'scheduled' && new Date(item.scheduledAt).getTime() > now) {
-      return false;
-    }
-
-    return compareQueueExecutionOrder(item, candidate) < 0;
-  });
+function participatesInQueueOrder(item: CodexQueueItem): boolean {
+  return item.status !== 'draft' && !isTerminalStatus(item.status);
 }
 
 function applyRecurringResult(
@@ -2070,6 +2048,14 @@ export function selectRunnableCodexQueueItems(
   }
 
   const reservedQueueKeys = new Set(activeQueueKeys);
+  const pendingByQueue = new Map<string, CodexQueueItem[]>();
+  for (const item of items) {
+    if (!participatesInQueueOrder(item)
+        || (item.status === 'scheduled' && Date.parse(item.scheduledAt) > now)) continue;
+    const pending = pendingByQueue.get(item.queueKey);
+    if (pending) pending.push(item);
+    else pendingByQueue.set(item.queueKey, [item]);
+  }
   const dueItems = items
     .filter((item) => item.status === 'queued'
       && (!item.nativeReconcileAfter || Date.parse(item.nativeReconcileAfter) <= now))
@@ -2086,7 +2072,10 @@ export function selectRunnableCodexQueueItems(
       continue;
     }
 
-    if (!hasBlockingPreviousItem(items, item, now)) {
+    const blocked = pendingByQueue.get(item.queueKey)?.some(previous => (
+      previous.id !== item.id && compareQueueExecutionOrder(previous, item) < 0
+    ));
+    if (!blocked) {
       pickedItems.push(item);
       reservedQueueKeys.add(item.queueKey);
     }
@@ -2177,7 +2166,8 @@ async function prepareCapacityContinuation(item: CodexQueueItem): Promise<boolea
 
 async function pickRunnableItems(limit: number): Promise<CodexQueueItem[]> {
   const holds = await listRationalHolds();
-  const eligible = state.items.filter(item => !pendingInputCommitIds.has(item.id) && !holds.some(hold =>
+  const eligible = state.items.filter(item => participatesInQueueOrder(item)
+    && !pendingInputCommitIds.has(item.id) && !holds.some(hold =>
     hold.profileId === (item.sourceProfileId || item.profileId)
     && [item.queueKey, item.sessionId, state.sessionBindings[item.queueKey]].includes(hold.sessionKey)
     // A detached original may still need exact-input reconciliation to stop it.
@@ -3149,7 +3139,8 @@ export async function listCodexQueueWorkspaceItems(
   requestedQueueKeyInput: string | null | undefined,
   options: { compact?: boolean } = {},
 ): Promise<CodexQueueWorkspaceList> {
-  await refreshQueueState();
+  if (options.compact) await ensureStateLoaded();
+  else await refreshQueueState();
 
   const requestedQueueKey = normalizeSessionBindingKey(requestedQueueKeyInput);
   const resolvedSessionId = requestedQueueKey
@@ -3209,9 +3200,18 @@ export async function listCodexQueueItems(profileId?: string): Promise<CodexQueu
   return sortQueueItems(filtered).map(cloneQueueItem);
 }
 
-export async function listCodexQueueCompletionTimes(profileId: string): Promise<Record<string, SessionCompletion>> {
-  await refreshQueueState();
-  return latestCompletionTimes(state.items.filter((item) => item.profileId === profileId));
+export async function readCodexQueueSessionState(profileId: string, includeActivity: boolean) {
+  await ensureStateLoaded();
+  const items = state.items.filter(item => item.profileId === profileId);
+  return {
+    completions: latestCompletionTimes(items),
+    ...(includeActivity ? { activity: collectSessionActivity(items, profileId) } : {}),
+  };
+}
+
+export async function listCodexQueueCompletionTimes(profileId: string, sessionId?: string): Promise<Record<string, SessionCompletion>> {
+  await ensureStateLoaded();
+  return latestCompletionTimes(state.items.filter(item => item.profileId === profileId && (sessionId === undefined || item.sessionId === sessionId)));
 }
 
 export async function getCodexQueueItem(itemId: string): Promise<CodexQueueItem | null> {

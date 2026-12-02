@@ -205,6 +205,13 @@ test('session detail cache is reusable and live subscription invalidates it', as
     resolveChange(revision);
   });
 
+  let secondRevision = changeSubscription.initialRevision;
+  const secondSubscription = await service.subscribeCodexSessionChanges(sessionId, 'test-codex', revision => {
+    secondRevision = revision;
+  });
+  t.after(() => secondSubscription.close());
+  assert.equal(secondSubscription.initialRevision, changeSubscription.initialRevision, 'both tabs share one initialized watcher');
+
   await new Promise((resolve) => setTimeout(resolve, 50));
   await fs.appendFile(sessionPath, [
     JSON.stringify({ type: 'event_msg', timestamp: '2026-08-07T10:01:00.000Z', payload: { type: 'task_started' } }),
@@ -217,6 +224,7 @@ test('session detail cache is reusable and live subscription invalidates it', as
   changeSubscription.close();
   assert.equal(revision.sessionId, sessionId);
   assert.ok(revision.size > 0);
+  assert.equal(revision, secondRevision, 'both tabs receive the same file revision');
 
   const incrementalStartedAt = performance.now();
   const refreshed = await service.getCodexSessionDetail(sessionId, 'test-codex', { tail: 120 });
@@ -264,6 +272,8 @@ test('session detail cache is reusable and live subscription invalidates it', as
   await fs.appendFile(sessionPath, `${splitLine.slice(splitPoint)}\n`, 'utf-8');
   await finalSplitRevision;
   splitSubscription.close();
+  assert.ok(secondRevision.size >= expectedFinalSize, 'closing one tab leaves the shared watcher active');
+  secondSubscription.close();
   const splitWriteLatencyMs = performance.now() - splitWriteStartedAt - 30;
   assert.ok(
     splitWriteLatencyMs < 200,

@@ -1,11 +1,28 @@
 import { useEffect, useMemo, useState } from 'react';
-import { canAcknowledgeCompletion, hasUnreadCompletion, mergeSessionActivity, type SessionActivity, type SessionCompletion } from './sessionUnread';
+import { canAcknowledgeCompletion, collectSessionActivity, hasUnreadCompletion, mergeSessionActivity, type SessionActivity, type SessionCompletion } from './sessionUnread';
 
 export interface SessionReadSnapshot {
   viewed: Record<string, number>;
   completions: Record<string, SessionCompletion>;
   activity: Record<string, SessionActivity>;
 }
+type SessionReadStateResponse = Omit<SessionReadSnapshot, 'activity'> & Partial<Pick<SessionReadSnapshot, 'activity'>>;
+
+export async function readSessionSnapshot(
+  profileId: string,
+  read: () => Promise<SessionReadStateResponse>,
+  readLegacyQueue: () => Promise<{ items: Parameters<typeof collectSessionActivity>[0] }>,
+): Promise<SessionReadSnapshot> {
+  const state = await read();
+  if (state.activity && typeof state.activity === 'object' && !Array.isArray(state.activity)) {
+    return { ...state, activity: state.activity };
+  }
+  // Older remote agents omit activity. Keep their completion badges working
+  // during the rolling product update and remove this once all agents agree.
+  const { items } = await readLegacyQueue();
+  return { ...state, activity: collectSessionActivity(items, profileId) };
+}
+
 interface ReadApi {
   read(): Promise<SessionReadSnapshot>;
   mark(sessionId: string, completedAt: number): Promise<{ viewedThrough: number }>;

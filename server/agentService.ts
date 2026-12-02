@@ -2,6 +2,7 @@ import { CODEX_APP_CONFIG, type AppProvider } from './config.js';
 import { buildWorkFramePrompt } from './codexWorkFrameRuntime.js';
 import { workFrames, type WorkFrameScope } from './sessionWorkFrame.js';
 import { randomUUID } from 'node:crypto';
+import { beginAgentRunPreparation, agentRunPreparation, cancelAgentRunPreparation, type AgentRunPreparation } from './agentRunPreparation.mjs';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
 import {
@@ -484,16 +485,22 @@ export async function runAgentPrompt(
   ...args: Parameters<typeof runAdmittedAgentPrompt>
 ): Promise<AgentRunResult> {
   const admission = acquireCodexDeploymentAdmission('agent', args[4]?.deploymentAdmission);
-  const profile = resolveProfile(args[2]);
   const options = args[4] || {};
   const runId = options.runId || randomUUID();
-  subscriptionAgentRuns.set(runId, { profileId: profile.id, model: options.executionConfig?.model || null });
+  let preparation: AgentRunPreparation | undefined;
+  let registered = false;
   try {
-    await assertSubscriptionQuotaAllowed(profile, { model: options.executionConfig?.model,
+    const profile = resolveProfile(args[2]);
+    if (profile.provider === 'codex') preparation = beginAgentRunPreparation(runId, () => new CodexRunCancelledError());
+    subscriptionAgentRuns.set(runId, { profileId: profile.id, model: options.executionConfig?.model || null });
+    registered = true;
+    const checkQuota = () => assertSubscriptionQuotaAllowed(profile, { model: options.executionConfig?.model,
       recovery: Boolean(options.nativeSubmission) });
+    await (preparation ? preparation.wait(checkQuota) : checkQuota());
     return await runAdmittedAgentPrompt(args[0], args[1], args[2], args[3], { ...options, runId });
   } finally {
-    subscriptionAgentRuns.delete(runId);
+    preparation?.release();
+    if (registered) subscriptionAgentRuns.delete(runId);
     admission.release();
   }
 }
@@ -544,20 +551,22 @@ async function runAdmittedAgentPrompt(
   } = {}
 ): Promise<AgentRunResult> {
   const profile = resolveProfile(profileId);
-  await prepareInternalProfileHome(profile);
+  const preparation = agentRunPreparation(options.runId);
+  const prepare = <T>(operation: () => Promise<T>) => preparation ? preparation.wait(operation) : operation();
+  await prepare(() => prepareInternalProfileHome(profile));
   const resolvedCwd = options.cwd || (
     sessionId
-      ? (await getAgentSessionDetail(sessionId, profile.id, { tail: 1 }).catch(() => null))?.cwd || profile.workspaceCwd
+      ? (await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 1 }).catch(() => null)))?.cwd || profile.workspaceCwd
       : profile.workspaceCwd
   );
   const beforeDetail = sessionId
-    ? await getAgentSessionDetail(sessionId, profile.id, { tail: 80 }).catch(() => null)
+    ? await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 80 }).catch(() => null))
     : null;
   const frameScope = options.workFrameScope ?? (sessionId ? { profileId: profile.id, sessionKey: sessionId } : null);
-  const framePrompt = frameScope && await buildWorkFramePrompt(frameScope, profile.id).catch(() => {
+  const framePrompt = frameScope && await prepare(() => buildWorkFramePrompt(frameScope, profile.id).catch(() => {
     console.warn('[work-frame] Could not prepare the conversation tool.');
     return 'Work Frame is unavailable for this turn. Continue normally; do not claim that a deliverable was saved there.';
-  });
+  }));
   const effectivePrompt = framePrompt ? `${prompt}\n\n${framePrompt}` : prompt;
   const rebindFrame = async (target: string) => {
     if (frameScope) await workFrames.rebind(frameScope.profileId, frameScope.sessionKey, target).catch(() => {
@@ -565,12 +574,13 @@ async function runAdmittedAgentPrompt(
     });
   };
   const baselineEntryIds = new Set(beforeDetail?.timeline.map((entry) => entry.id) || []);
-  const capture = await beginSessionChangeCapture({
+  const captureOperation = () => beginSessionChangeCapture({
     provider: profile.provider,
     profileId: profile.id,
     cwd: resolvedCwd,
     captureWholeRepo: options.actionRestriction?.enabled === true,
   }).catch(() => null);
+  const capture = preparation ? await preparation.wait(captureOperation, discardSessionChangeCapture) : await captureOperation();
   let startedSessionId = sessionId?.trim() || null;
   const providerRunOptions = {
     ...options,
@@ -583,6 +593,7 @@ async function runAdmittedAgentPrompt(
   };
 
   try {
+    preparation?.check();
     let result: Pick<AgentRunResult, 'sessionId' | 'finalMessage'>;
     if (profile.provider === 'claude') {
       result = await runClaudePrompt(effectivePrompt, sessionId, profile.id, attachments, providerRunOptions);
@@ -712,14 +723,15 @@ export async function createAgentForkSession(
 
 export function cancelAgentRun(runId: string, profileId?: string): boolean {
   const profile = resolveProfile(profileId);
+  const preparing = cancelAgentRunPreparation(runId);
   if (profile.provider === 'claude') {
-    return cancelClaudeRun(runId);
+    return cancelClaudeRun(runId) || preparing;
   }
   if (profile.provider === 'gemini') {
-    return cancelGeminiRun(runId);
+    return cancelGeminiRun(runId) || preparing;
   }
 
-  return cancelCodexRun(runId);
+  return cancelCodexRun(runId) || preparing;
 }
 
 export function isAgentRunCancelledError(error: unknown): boolean {

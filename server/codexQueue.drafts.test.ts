@@ -43,16 +43,20 @@ test('persisted drafts survive startup and retention without becoming runnable',
   assert.equal((await queue.listCodexQueueCompletionTimes('developer'))['draft-old'], undefined);
 });
 
-test('uncertain native custody survives retention and cannot be cancelled, deleted or replayed', async () => {
+test('uncertain native custody survives retention and records cancellation intent without replay', async () => {
   for (const id of ['uncertain-queued', 'uncertain-failed', 'uncertain-cancelled']) {
     const before = await queue.getCodexQueueItem(id);
     assert.ok(before, 'Unresolved custody must survive terminal-item retention');
-    await assert.rejects(queue.cancelCodexQueueItem(id), /reconciled before cancellation/);
     if (id !== 'uncertain-queued') {
       await assert.rejects(queue.deleteCodexQueueItem(id), /reconciled before deletion/);
       await assert.rejects(queue.retryCodexQueueItem(id), /יש להמתין לאימות סיום/);
     }
-    assert.deepEqual(await queue.getCodexQueueItem(id), before);
+    const stopping = await queue.cancelCodexQueueItem(id);
+    assert.equal(stopping.status, 'queued', 'the original input must be reattached to confirm cancellation');
+    assert.ok(stopping.nativeCancellationRequestedAt);
+    assert.deepEqual(stopping.nativeSubmission, before.nativeSubmission);
+    assert.equal(stopping.attempts, before.attempts);
+    assert.deepEqual(await queue.getCodexQueueItem(id), stopping);
   }
   const confirmed = await queue.getCodexQueueItem('confirmed-cancelled');
   const retried = await queue.retryCodexQueueItem('confirmed-cancelled');

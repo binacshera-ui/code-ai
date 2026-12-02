@@ -1,3 +1,4 @@
+import { agentRunPreparation } from './agentRunPreparation.mjs';
 import { resolveCodexExecutionSelection } from './codexExecutionSelection.js';
 import { getCodexApiModel, isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { sessionListLimit } from './sessionListLimit.js';
@@ -3296,12 +3297,62 @@ function buildCodexSessionRevision(
   };
 }
 
+type CodexSessionChangeListener = (revision: CodexSessionRevision) => void;
+type CodexSessionChangeSubscription = { initialRevision: CodexSessionRevision; close: () => void };
+interface CodexSessionWatcher {
+  current: CodexSessionRevision | null;
+  listeners: Set<CodexSessionChangeListener>;
+  ready: Promise<CodexSessionChangeSubscription>;
+}
+const codexSessionWatchers = new Map<string, CodexSessionWatcher>();
+
 export async function subscribeCodexSessionChanges(
   sessionId: string,
   profileId: string | undefined,
-  onChange: (revision: CodexSessionRevision) => void
-): Promise<{ initialRevision: CodexSessionRevision; close: () => void }> {
+  onChange: CodexSessionChangeListener
+): Promise<CodexSessionChangeSubscription> {
   const profile = resolveProfile(profileId);
+  const key = JSON.stringify([profile.id, sessionId]);
+  let watcher = codexSessionWatchers.get(key);
+  if (!watcher) {
+    const listeners = new Set<CodexSessionChangeListener>();
+    const entry: CodexSessionWatcher = {
+      current: null,
+      listeners,
+      ready: watchCodexSessionChanges(sessionId, profile, revision => {
+        entry.current = revision;
+        for (const listener of listeners) {
+          try { listener(revision); }
+          catch { console.warn('Codex session change listener failed', { profileId: profile.id, sessionId }); }
+        }
+      }).catch(error => {
+        codexSessionWatchers.delete(key);
+        throw error;
+      }),
+    };
+    codexSessionWatchers.set(key, entry);
+    watcher = entry;
+  }
+  // Hold a separate subscription even if two callers share a callback.
+  const listener: CodexSessionChangeListener = revision => onChange(revision);
+  watcher.listeners.add(listener);
+  const owned = await watcher.ready;
+  const shared = watcher;
+  return {
+    initialRevision: shared.current || owned.initialRevision,
+    close() {
+      if (!shared.listeners.delete(listener) || shared.listeners.size) return;
+      codexSessionWatchers.delete(key);
+      owned.close();
+    },
+  };
+}
+
+async function watchCodexSessionChanges(
+  sessionId: string,
+  profile: CodexProfile,
+  onChange: CodexSessionChangeListener,
+): Promise<CodexSessionChangeSubscription> {
   const sessionRecord = await resolveSessionRecord(profile, sessionId);
   if (!sessionRecord) {
     throw new Error(`Session ${sessionId} was not found`);
@@ -5233,6 +5284,8 @@ export async function runCodexPrompt(
   } = {}
 ): Promise<CodexRunResult> {
   const profile = resolveProfile(profileId);
+  const preparation = agentRunPreparation(options.runId);
+  const prepare = <T>(operation: () => Promise<T>) => preparation ? preparation.wait(operation) : operation();
   const trimmedPrompt = prompt.trim();
 
   if (!trimmedPrompt) {
@@ -5240,7 +5293,7 @@ export async function runCodexPrompt(
   }
 
   const runCwdOverride = options.cwd?.trim() || null;
-  const runCwd = runCwdOverride || await resolveRunCwd(profile, sessionId);
+  const runCwd = runCwdOverride || await prepare(() => resolveRunCwd(profile, sessionId));
   const { promptText, imagePaths } = buildPromptWithAttachments(trimmedPrompt, attachments, {
     cwdContext: runCwd,
     injectDirectoryContext: Boolean(!sessionId && options.injectDirectoryContext),
@@ -5249,19 +5302,20 @@ export async function runCodexPrompt(
     ? `${options.contextPrefix.trim()}\n\nהודעת ההמשך החדשה:\n${promptText}`
     : promptText;
   const queueKey = buildProviderRunQueueKey(profile.id, sessionId, options.runId);
-  const executionConfig = await resolveCodexExecutionConfig(profile, options.executionConfig);
-  const { modelProvider, modelCatalogJson, serviceTier: configuredServiceTier } = await readCodexExecutionDefaults(profile);
-  const speedModel = (await loadCodexAvailableModels(profile)).find(model => model.slug === executionConfig.model);
+  const executionConfig = await prepare(() => resolveCodexExecutionConfig(profile, options.executionConfig));
+  const { modelProvider, modelCatalogJson, serviceTier: configuredServiceTier } = await prepare(() => readCodexExecutionDefaults(profile));
+  const speedModel = (await prepare(() => loadCodexAvailableModels(profile))).find(model => model.slug === executionConfig.model);
   const serviceTier = normalizeCodexServiceTierConfigValue(selectedCodexResponseSpeed(
     speedModel?.availableResponseSpeedIds || [], configuredServiceTier));
 
   return queueBySessionKey(queueKey, async () => {
-    const previousSession = sessionId ? await resolveSessionRecord(profile, sessionId) : null;
+    preparation?.check();
+    const previousSession = sessionId ? await prepare(() => resolveSessionRecord(profile, sessionId)) : null;
     if (previousSession) requireOriginalSessionRecord(previousSession);
     const threadModelProvider = previousSession?.modelProvider || modelProvider;
     const selectedPermissionMode = executionConfig.permissionModeId
       ? resolvePermissionMode(profile, executionConfig.permissionModeId)
-      : await getSelectedPermissionMode(profile);
+      : await prepare(() => getSelectedPermissionMode(profile));
     const sandbox = selectedPermissionMode.id === 'restricted' ? 'read-only'
       : selectedPermissionMode.id === 'balanced' ? 'workspace-write' : 'danger-full-access';
     const args = ['app-server', '--stdio', '--config', 'mcp_oauth_credentials_store="file"',
@@ -5378,7 +5432,10 @@ export async function runCodexPrompt(
     const activeRunId = options.runId || randomUUID();
     const nativeRunId = options.nativeRunId || activeRunId;
     const abortController = new AbortController();
+    const cancelPreparation = () => abortController.abort();
+    preparation?.signal.addEventListener('abort', cancelPreparation, { once: true });
     try {
+      preparation?.check();
       const sharedProfiles = new Set((process.env.CODE_AI_CODEX_SHARED_OWNER_PROFILES || '').split(',').map(value => value.trim()).filter(Boolean));
       const resumedSubmission = normalizeNativeSubmission(options.nativeSubmission, nativeRunId) as CodexSharedSubmission | null;
       if (resumedSubmission?.deliveryPhase === 'cancelled') throw new CodexRunCancelledError();
@@ -5393,16 +5450,18 @@ export async function runCodexPrompt(
       if (useSharedOwner) {
         const identity = getProfileSpawnIdentity(profile);
         try {
-          await resolveCodexSharedSocket(profile.codexHome, identity.uid ?? process.getuid?.(), true);
+          await prepare(() => resolveCodexSharedSocket(profile.codexHome, identity.uid ?? process.getuid?.(), true));
         } catch {
+          preparation?.check();
           if (resumedSubmission) throw new CodexAppServerDetachedError(resumedSubmission);
           throw new Error('The canonical shared Codex owner is unavailable; no input was submitted');
         }
         if (!options.onNativeSubmissionChanged) throw new Error('Shared Codex submission requires durable queue custody');
-        await ensureCodexSharedModeBridge(profile, {
+        await prepare(() => ensureCodexSharedModeBridge(profile, {
           uid: identity.uid ?? process.getuid!(), gid: identity.gid ?? process.getgid!(),
-        });
+        }));
       }
+      preparation?.check();
       const result = await runCodexAppServerTurn({
         progressGuardEnabled: options.progressGuardEnabled,
         onProgressGuardClaim: options.onProgressGuardClaim,
@@ -5482,6 +5541,7 @@ export async function runCodexPrompt(
       }
       throw error;
     } finally {
+      preparation?.signal.removeEventListener('abort', cancelPreparation);
       activeCodexRuns.delete(activeRunId);
       releaseSharedBrowserRuntime();
     }
