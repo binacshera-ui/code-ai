@@ -5,6 +5,7 @@ import { readCodexFileSourceServer } from './codexFileAssets.js';
 import {
   ensureRemoteHostEndpoint,
   getRemoteHostConfig,
+  invalidateRemoteHostEndpoint,
   isLocalCodeAiServerId,
 } from './remoteHostRegistry.js';
 
@@ -170,6 +171,7 @@ async function proxyRequest(req: Request, res: Response, serverId: string): Prom
       agent: false,
     }, (remoteResponse) => {
       responseStarted = true;
+      if (remoteResponse.statusCode === 401) invalidateRemoteHostEndpoint(host.id, endpoint);
       res.status(remoteResponse.statusCode || 502);
       copyResponseHeaders(remoteResponse, res);
       remoteResponse.once('error', (error) => {
@@ -186,6 +188,7 @@ async function proxyRequest(req: Request, res: Response, serverId: string): Prom
 
     remoteRequest.setTimeout(0);
     remoteRequest.once('error', (error) => {
+      if (!req.aborted) invalidateRemoteHostEndpoint(host.id, endpoint);
       if (!responseStarted && !res.headersSent) {
         res.status(502).json({
           error: `לא ניתן להעביר את הבקשה לשרת ${host.label}: ${error.message}`,

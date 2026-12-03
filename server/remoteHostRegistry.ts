@@ -62,7 +62,8 @@ interface HostRuntimeState {
   status: CodeAiServerConnectionStatus;
   tunnel: ChildProcessWithoutNullStreams | null;
   localPort: number | null;
-  connecting: Promise<RemoteAgentEndpoint> | null;
+  connecting: { host: RemoteHostConfig; result: Promise<VerifiedRemoteAgent> } | null;
+  verified: VerifiedRemoteAgent | null;
   lastCheckedAt: string | null;
   lastError: string | null;
   health: RemoteAgentHealth | null;
@@ -74,11 +75,19 @@ export interface RemoteAgentEndpoint {
   token: string;
 }
 
+interface VerifiedRemoteAgent {
+  host: RemoteHostConfig;
+  endpoint: RemoteAgentEndpoint;
+  health: RemoteAgentHealth;
+  checkedAt: number;
+}
+
 const LOCAL_SERVER_ID = 'local';
 const HOST_ID_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
 const SSH_TARGET_PATTERN = /^[a-zA-Z0-9_.:@-]+$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 const DEFAULT_HEALTH_TIMEOUT_MS = 20_000;
+const VERIFIED_ENDPOINT_TTL_MS = 10_000;
 const runtimeByHostId = new Map<string, HostRuntimeState>();
 
 let cachedRegistry: {
@@ -208,6 +217,7 @@ function getRuntimeState(hostId: string): HostRuntimeState {
     tunnel: null,
     localPort: null,
     connecting: null,
+    verified: null,
     lastCheckedAt: null,
     lastError: null,
     health: null,
@@ -417,7 +427,13 @@ export async function getRemoteHostConfig(hostId: string): Promise<RemoteHostCon
   return hosts.find((host) => host.id === normalizedId && host.enabled) || null;
 }
 
-export async function ensureRemoteHostEndpoint(hostId: string): Promise<RemoteAgentEndpoint> {
+function sameRemoteEndpoint(left: RemoteHostConfig, right: RemoteHostConfig): boolean {
+  return left.transport === right.transport && left.token === right.token
+    && left.localHost === right.localHost && left.localPort === right.localPort
+    && left.sshTarget === right.sshTarget && left.remotePort === right.remotePort;
+}
+
+async function connectRemoteAgent(hostId: string, refresh: boolean): Promise<VerifiedRemoteAgent> {
   const host = await getRemoteHostConfig(hostId);
   if (!host) {
     throw new Error(`Unknown or disabled remote server: ${hostId}`);
@@ -425,22 +441,31 @@ export async function ensureRemoteHostEndpoint(hostId: string): Promise<RemoteAg
 
   const state = getRuntimeState(host.id);
   if (state.connecting) {
-    return state.connecting;
+    if (sameRemoteEndpoint(state.connecting.host, host)) return state.connecting.result;
+    await state.connecting.result.catch(() => {});
+    return connectRemoteAgent(hostId, refresh);
+  }
+  if (!refresh && state.status === 'online' && state.verified && sameRemoteEndpoint(state.verified.host, host)
+    && Date.now() - state.verified.checkedAt < VERIFIED_ENDPOINT_TTL_MS) {
+    return state.verified;
   }
 
   state.status = 'connecting';
   state.lastError = null;
-  state.connecting = (async () => {
+  const result = (async () => {
     try {
       const endpoint = host.transport === 'ssh'
         ? await startSshTunnel(host, state)
         : getReverseTunnelEndpoint(host);
       const health = await waitForRemoteHealth(endpoint);
+      const verified = { host, endpoint, health, checkedAt: Date.now() };
+      state.verified = verified;
       state.health = health;
       state.status = 'online';
-      state.lastCheckedAt = new Date().toISOString();
-      return endpoint;
+      state.lastCheckedAt = new Date(verified.checkedAt).toISOString();
+      return verified;
     } catch (error) {
+      state.verified = null;
       state.status = 'offline';
       state.lastCheckedAt = new Date().toISOString();
       state.lastError = sanitizeError(error);
@@ -454,30 +479,21 @@ export async function ensureRemoteHostEndpoint(hostId: string): Promise<RemoteAg
       state.connecting = null;
     }
   })();
+  state.connecting = { host, result };
+  return result;
+}
 
-  return state.connecting;
+export async function ensureRemoteHostEndpoint(hostId: string): Promise<RemoteAgentEndpoint> {
+  return (await connectRemoteAgent(hostId, false)).endpoint;
 }
 
 export async function refreshRemoteHostHealth(hostId: string): Promise<RemoteAgentHealth> {
-  const host = await getRemoteHostConfig(hostId);
-  if (!host) {
-    throw new Error(`Unknown or disabled remote server: ${hostId}`);
-  }
-  const state = getRuntimeState(host.id);
-  try {
-    const endpoint = await ensureRemoteHostEndpoint(host.id);
-    const health = await requestRemoteHealth(endpoint);
-    state.health = health;
-    state.status = 'online';
-    state.lastCheckedAt = new Date().toISOString();
-    state.lastError = null;
-    return health;
-  } catch (error) {
-    state.status = 'offline';
-    state.lastCheckedAt = new Date().toISOString();
-    state.lastError = sanitizeError(error);
-    throw error;
-  }
+  return (await connectRemoteAgent(hostId, true)).health;
+}
+
+export function invalidateRemoteHostEndpoint(hostId: string, endpoint: RemoteAgentEndpoint): void {
+  const state = runtimeByHostId.get(hostId);
+  if (state?.verified?.endpoint === endpoint) state.verified = null;
 }
 
 export async function listCodeAiServers(options: { refresh?: boolean } = {}): Promise<CodeAiServerSummary[]> {
@@ -562,5 +578,6 @@ export function shutdownRemoteHostTunnels(): void {
     }
     state.tunnel = null;
     state.localPort = null;
+    state.verified = null;
   }
 }
