@@ -17449,12 +17449,11 @@ export function CodexMobileApp() {
     }
   }
 
-  async function loadServers(refresh = true): Promise<{
-    servers: CodeAiServerSummary[];
+  async function loadServers(): Promise<{
     selectedServerId: string;
   }> {
     const data = await fetchJson<{ servers: CodeAiServerSummary[] }>(
-      `/api/codex/servers${refresh ? '?refresh=1' : ''}`
+      '/api/codex/servers'
     );
     const availableServers = data.servers.filter((server) => server.enabled);
     const routeServerId = initialSessionRouteRef.current?.serverId || '';
@@ -17467,10 +17466,7 @@ export function CodexMobileApp() {
           ? serverId
           : LOCAL_SERVER_ID;
     setServers(data.servers);
-    return {
-      servers: data.servers,
-      selectedServerId,
-    };
+    return { selectedServerId };
   }
 
   async function loadServersAndProfiles() {
@@ -17478,17 +17474,21 @@ export function CodexMobileApp() {
     try {
       // Registry is local and cheap. Unrelated offline hosts must not delay
       // opening the selected account; its own profile request connects as needed.
-      const loaded = await loadServers(false);
+      const loaded = await loadServers();
       activeServerRef.current = loaded.selectedServerId;
       setActiveCodeAiServerId(loaded.selectedServerId);
       writeStoredServerId(loaded.selectedServerId);
       writeCurrentServerRoute(loaded.selectedServerId);
       setServerId(loaded.selectedServerId);
       await loadProfiles(loaded.selectedServerId);
-      void loadServers(true).catch((loadError: any) => {
-        reportCodexClientLog({ type: 'servers-background-refresh-failed',
-          message: loadError.message || 'Failed to refresh server health' });
-      });
+      if (loaded.selectedServerId !== LOCAL_SERVER_ID) {
+        // The profile request already checked the selected remote host. Read
+        // that status from the registry without reconnecting to other hosts.
+        void loadServers().catch((loadError: any) => {
+          reportCodexClientLog({ type: 'server-registry-read-failed',
+            message: loadError.message || 'Failed to read selected server status' });
+        });
+      }
     } catch (loadError: any) {
       reportCodexClientLog({
         type: 'servers-load-failed',
@@ -19034,8 +19034,7 @@ export function CodexMobileApp() {
 
     try {
       await loadProfiles(normalizedServerId);
-      const loaded = await loadServers(false);
-      setServers(loaded.servers);
+      await loadServers();
     } catch (serverError: any) {
       setError(serverError.message || 'Failed to switch code-ai server');
     } finally {
@@ -19054,14 +19053,10 @@ export function CodexMobileApp() {
       await fetchJson(`/api/codex/servers/${encodeURIComponent(serverId)}/connect`, {
         method: 'POST',
       });
-      const loaded = await loadServers(false);
-      setServers(loaded.servers);
+      await loadServers();
       await loadProfiles(serverId);
     } catch (serverError: any) {
-      const loaded = await loadServers(false).catch(() => null);
-      if (loaded) {
-        setServers(loaded.servers);
-      }
+      await loadServers().catch(() => null);
       setError(serverError.message || 'Failed to reconnect code-ai server');
     } finally {
       setIsServerSwitching(false);
