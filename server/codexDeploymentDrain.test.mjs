@@ -470,6 +470,50 @@ test('callback upload middleware holds through abort until next confirms actual 
   assert.equal(authority.status().drained, true);
 });
 
+test('terminal callback responses release the ticket without next', t => {
+  const { authority } = fixture(t);
+  const tracker = createCodexDeploymentHttpTracker(authority);
+  let finishLater;
+  const layer = { handle: (req, res, _next) => {
+    const deny = () => res.status(401).json({ error: 'Denied' });
+    if (req.method === 'POST') deny();
+    else finishLater = deny;
+  } };
+  tracker.wrapHandlers({ stack: [{ route: { stack: [layer] } }] });
+  const synchronous = mockHttp();
+  tracker.middleware(synchronous.req, synchronous.res, () => {});
+  layer.handle(synchronous.req, synchronous.res, () => assert.fail('Unexpected next'));
+  assert.equal(synchronous.res.statusCode, 401);
+  assert.equal(tracker.getActiveCount(), 0);
+
+  const delayed = mockHttp('GET');
+  tracker.middleware(delayed.req, delayed.res, () => {});
+  layer.handle(delayed.req, delayed.res, () => assert.fail('Unexpected next'));
+  assert.equal(tracker.getActiveCount(), 1);
+  finishLater();
+  assert.equal(delayed.res.statusCode, 401);
+  assert.equal(tracker.getActiveCount(), 0);
+});
+
+test('a normal response keeps a promise handler tracked until its work settles', async t => {
+  const { authority } = fixture(t);
+  const tracker = createCodexDeploymentHttpTracker(authority);
+  let complete;
+  const pending = new Promise((resolve) => { complete = resolve; });
+  const layer = { handle: async (_req, res, _next) => {
+    res.status(202).json({ queued: true });
+    await pending;
+  } };
+  tracker.wrapHandlers({ stack: [{ route: { stack: [layer] } }] });
+  const request = mockHttp();
+  tracker.middleware(request.req, request.res, () => {});
+  const running = layer.handle(request.req, request.res, () => assert.fail('Unexpected next'));
+  assert.equal(tracker.getActiveCount(), 1);
+  complete();
+  await running;
+  assert.equal(tracker.getActiveCount(), 0);
+});
+
 test('late middleware callbacks cannot invoke a route after a closed request was sealed', (t) => {
   const { authority, acquire, operate } = fixture(t);
   for (const name of ['queue', 'agent', 'terminal', 'native-codex']) {
