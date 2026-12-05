@@ -260,6 +260,7 @@ interface SessionScanRecord {
     role: string | null;
   } | null;
   sourceSignature?: string;
+  sourceCtimeMs?: number;
   fileBytes?: number;
 }
 
@@ -1511,21 +1512,24 @@ async function buildSessionScanRows(profile: CodexProfile): Promise<SessionScanR
   const seen = new Set<string>();
   const rowIndexById = new Map<string, number>();
   const rows: SessionScanRecord[] = [];
+  const priorByPath = new Map<string, SessionScanRecord>(sessionScanCache.get(profile.id)?.rows
+    .filter(row => !row.storedHistory)
+    .map(row => [row.path, row]));
 
   for (const rootDir of roots) {
     const files = await walkJsonlFiles(rootDir);
 
-    // Session homes can contain hundreds of very large JSONL files. We only
-    // need the first line and stat here, so bounded parallel I/O avoids a
-    // multi-second serial waterfall without reading session bodies.
+    // Enumerate current paths even when most archived rollouts are unchanged.
+    // Their cached metadata is valid only for the same filesystem revision.
     for (let offset = 0; offset < files.length; offset += 32) {
       const batch = files.slice(offset, offset + 32);
       const records = await Promise.all(batch.map(async (filePath): Promise<SessionScanRecord | null> => {
         try {
-          const [firstLine, stats] = await Promise.all([
-            readFirstLine(filePath),
-            fs.stat(filePath),
-          ]);
+          const stats = await fs.stat(filePath);
+          const sourceSignature = `${stats.dev}:${stats.ino}:${stats.size}:${Math.trunc(stats.mtimeMs * 1_000)}`;
+          const prior = priorByPath.get(filePath);
+          if (prior?.sourceSignature === sourceSignature && prior.sourceCtimeMs === stats.ctimeMs) return prior;
+          const firstLine = await readFirstLine(filePath);
           const metaRow = safeJsonParse<{
             payload?: {
               id?: string;
@@ -1578,7 +1582,8 @@ async function buildSessionScanRows(profile: CodexProfile): Promise<SessionScanR
                 : 'unknown',
             forkedFromId: metaRow?.payload?.forked_from_id || null,
             nativeSubagent,
-            sourceSignature: `${stats.dev}:${stats.ino}:${stats.size}:${Math.trunc(stats.mtimeMs * 1_000)}`,
+            sourceSignature,
+            sourceCtimeMs: stats.ctimeMs,
             fileBytes: stats.size,
           };
         } catch (error: any) {
