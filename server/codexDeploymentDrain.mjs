@@ -703,7 +703,7 @@ export function createCodexDeploymentHttpTracker(authority) {
     if (!isProtectedCodexDeploymentHttpRequest(req.method, requestPath)) return null;
     const ticket = authority.acquireHttpAdmission();
     current = { ticket: null, waiting: null, handlers: 0, startedAt: Date.now(), drainWarning: null,
-      closed: Boolean(res.writableEnded || res.destroyed), finished: false };
+      closed: Boolean(res.writableEnded || res.destroyed), responseFinished: Boolean(res.writableFinished), finished: false };
     requests.set(req, current);
     const releaseIfSettled = () => {
       if (!current.ticket || !current.closed || current.handlers !== 0 || current.finished) return;
@@ -734,7 +734,7 @@ export function createCodexDeploymentHttpTracker(authority) {
       }, 5_000);
       current.drainWarning.unref();
     };
-    res.once('finish', closed);
+    res.once('finish', () => { current.responseFinished = true; closed(); });
     res.once('close', closed);
     req.once('aborted', closed);
     const admitted = value => {
@@ -787,6 +787,7 @@ export function createCodexDeploymentHttpTracker(authority) {
               const settled = () => {
                 if (done) return;
                 done = true;
+                res.removeListener('finish', settled);
                 value.handlers -= 1;
                 value.releaseIfSettled();
               };
@@ -805,10 +806,10 @@ export function createCodexDeploymentHttpTracker(authority) {
                     (error) => { settled(); throw error; },
                   );
                 }
-                // Callback-style middleware may still be writing an upload
-                // stream after its synchronous return/socket abort. next() is
-                // its completion contract; an unknown completion stays held.
-                if (original.length < 3 || nextCalled) settled();
+                // Callback middleware can finish the response without calling next.
+                // An aborted socket has no such completion signal and may leave I/O pending.
+                if (original.length < 3 || nextCalled || value.responseFinished) settled();
+                else res.once('finish', settled);
                 return result;
               } catch (error) { settled(); throw error; }
             };
