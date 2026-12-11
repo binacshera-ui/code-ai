@@ -63,7 +63,7 @@ function finalState(row) {
   return null;
 }
 
-async function activeTurn(rpc, sessionId) {
+async function activeTurn(rpc, sessionId, readOwnedTurnId) {
   const read = await rpc('thread/read', { threadId: sessionId, includeTurns: false });
   if (read?.thread?.id !== sessionId) throw unavailable();
   const status = read.thread.status?.type;
@@ -79,7 +79,15 @@ async function activeTurn(rpc, sessionId) {
   // Completion can win the history read, but an unknown active turn must never
   // be mistaken for idle and sent to the normal execution queue.
   const current = await rpc('thread/read', { threadId: sessionId, includeTurns: false });
-  if (current?.thread?.id === sessionId && ['idle', 'notLoaded'].includes(current.thread.status?.type)) return null;
+  if (current?.thread?.id !== sessionId) throw unavailable();
+  if (['idle', 'notLoaded'].includes(current.thread.status?.type)) return null;
+  if (current.thread.status?.type === 'active' && readOwnedTurnId) {
+    // Codex can expose an active thread before its paginated history shows
+    // the turn. Use a start ACK owned by this profile/session, never an
+    // inferred ID. turn/steer still compares against the live native turn.
+    const ownedTurnId = await readOwnedTurnId();
+    if (id(ownedTurnId) && !turns.data.some(turn => turn?.id === ownedTurnId)) return ownedTurnId;
+  }
   throw unavailable();
 }
 
@@ -100,7 +108,7 @@ async function containsInput(rpc, row) {
   throw unconfirmed();
 }
 
-export function createCodexLiveInputService({ store, connect = connectCodexLiveInput }) {
+export function createCodexLiveInputService({ store, connect = connectCodexLiveInput, findOwnedTurnId }) {
   if (!store || typeof connect !== 'function') throw new TypeError('Live input receipt store and connector required');
 
   async function reconcile(connection, row) {
@@ -130,7 +138,10 @@ export function createCodexLiveInputService({ store, connect = connectCodexLiveI
         // path retries a native input that might already have been accepted.
         if (row) return await reconcile(connection, row);
         let turnId;
-        try { turnId = await activeTurn(connection.rpc, value.sessionId); }
+        try {
+          turnId = await activeTurn(connection.rpc, value.sessionId,
+            findOwnedTurnId && (() => findOwnedTurnId(value.profileId, value.sessionId)));
+        }
         catch (error) { throw error instanceof CodexLiveInputError ? error : unavailable(); }
         if (!turnId) {
           // Another concurrent request may have reserved this same ID during

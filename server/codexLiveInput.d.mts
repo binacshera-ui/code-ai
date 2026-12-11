@@ -19,4 +19,5 @@ export function codexLiveInputPayloadHash(request: CodexLiveInputRequest): strin
 export function createCodexLiveInputService(options: {
   store: CodexLiveInputStore;
   connect?: (options: CodexLiveInputRequest['connectionOptions']) => Promise<CodexLiveInputConnection>;
+  findOwnedTurnId?: (profileId: string, sessionId: string) => Promise<string | null>;
 }): {append(request: CodexLiveInputRequest): Promise<CodexLiveInputReceipt | null>};

@@ -468,6 +468,19 @@ export async function resolveCodexQueueSessionId(
   return resolveSessionBindingFromState(sessionId, { fallbackToSelf: true });
 }
 
+/** A native start ACK recorded by this worker can precede the history projection. */
+export async function findCodexQueueActiveTurnId(profileId: string, sessionId: string): Promise<string | null> {
+  await ensureStateLoaded();
+  let turnId: string | null = null;
+  for (const item of state.items) {
+    if (item.profileId !== profileId || item.sessionId !== sessionId || item.status !== 'running'
+        || item.nativeSubmission?.deliveryPhase !== 'running' || !item.nativeSubmission.turnId) continue;
+    if (turnId && turnId !== item.nativeSubmission.turnId) return null;
+    turnId = item.nativeSubmission.turnId;
+  }
+  return turnId;
+}
+
 /** Read-only ownership test used by the existing notification outbox. */
 export async function ownsCodexQueueNativeFailure(failure: import('./codexNativeFailureObserver.js').NativeFailureObservation): Promise<boolean> {
   await ensureStateLoaded();

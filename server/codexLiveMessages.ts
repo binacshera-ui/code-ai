@@ -3,6 +3,7 @@ import { CODEX_APP_CONFIG } from './config.js';
 import { createCodexLiveInputService, CodexLiveInputError } from './codexLiveInput.mjs';
 import { createCodexLiveInputStore } from './codexLiveInputStore.mjs';
 import { connectCodexLiveInput } from './codexLiveInputNative.mjs';
+import { findCodexQueueActiveTurnId } from './codexQueue.js';
 
 /** Native Codex 0.171 owns delivery, history and tool execution. This store is
  * only an idempotency receipt journal: it never schedules or executes a job. */
@@ -20,7 +21,9 @@ async function getService() {
   if (!service) service = (async () => {
     const store = await createCodexLiveInputStore({ filename: path.join(CODEX_APP_CONFIG.storageRoot, 'live-inputs.sqlite') });
     closeStore = () => store.close();
-    return createCodexLiveInputService({ store, connect: connectCodexLiveInput });
+    return createCodexLiveInputService({
+      store, connect: connectCodexLiveInput, findOwnedTurnId: findCodexQueueActiveTurnId,
+    });
   })().catch(error => { service = null; throw error; });
   return service;
 }

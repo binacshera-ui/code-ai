@@ -244,6 +244,41 @@ test('active snapshot followed by authoritative idle can return normal-send with
   assert.equal(f.store.get('main', 'request-one'), null);
 });
 
+test('active thread missing from native history steers once to the queue-owned native turn', async t => {
+  const f = await fixture(t);
+  f.turns = [{ id: 'previous-turn', status: 'failed' }];
+  const service = f.makeService({ findOwnedTurnId: async (profileId, sessionId) => {
+    assert.deepEqual([profileId, sessionId], ['main', 'thread-one']);
+    return 'turn-one';
+  } });
+  const receipt = await service.append(f.request);
+  assert.equal(receipt.turnId, 'turn-one');
+  assert.deepEqual(await service.append(f.request), receipt);
+  assert.equal(f.steers().length, 1);
+  assert.equal(f.steers()[0].params.expectedTurnId, 'turn-one');
+});
+
+test('does not steer a queue-owned ID already reported terminal in native history', async t => {
+  const f = await fixture(t);
+  f.turns = [{ id: 'turn-one', status: 'completed' }];
+  const service = f.makeService({ findOwnedTurnId: async () => 'turn-one' });
+  await assert.rejects(service.append(f.request), errorCode('LIVE_INPUT_UNAVAILABLE'));
+  assert.equal(f.steers().length, 0);
+  assert.equal(f.store.get('main', 'request-one'), null);
+});
+
+test('native CAS rejects a stale queue-owned ID without starting or retrying input', async t => {
+  const f = await fixture(t); f.turns = [];
+  f.handle = (method, params, normal) => {
+    if (method === 'turn/steer') throw new CodexLiveInputNativeError({ code: -32602, rejected: true });
+    return normal(method, params);
+  };
+  const service = f.makeService({ findOwnedTurnId: async () => 'turn-one' });
+  await assert.rejects(service.append(f.request), errorCode('LIVE_TURN_ENDED'));
+  await assert.rejects(service.append(f.request), errorCode('LIVE_TURN_ENDED'));
+  assert.equal(f.steers().length, 1);
+});
+
 for (const malformed of ['unknown-status', 'unknown-active-turn', 'multiple-active-turns', 'wrong-thread', 'bad-turn-id']) test(malformed + ' is unavailable, never silently treated as idle', async t => {
   const f = await fixture(t);
   if (malformed === 'unknown-status') f.status = 'systemError';
