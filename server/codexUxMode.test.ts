@@ -27,6 +27,7 @@ let workspaceRoot = '';
 let codexHome = '';
 let profile: CodexProfile;
 const prompts: string[] = [];
+const runDirs: string[] = [];
 const requestedModels: Array<string | null | undefined> = [];
 
 function fakeCatalog() {
@@ -120,10 +121,24 @@ before(async () => {
   profile = { id: PROFILE_ID, label: 'UX test', provider: 'codex', codexHome, workspaceCwd: workspaceRoot, defaultProfile: true };
   setGeminiUxModelCatalogProviderForTests(async () => fakeCatalog());
   setGeminiUxInvokerForTests(async (input) => {
-    prompts.push(input.prompt);
+    const names = [...input.prompt.matchAll(/@(ux-brief-\d{4}\.txt)\b/g)].map(match => match[1]);
+    assert.ok(names.length > 0);
+    assert.ok(Buffer.byteLength(input.prompt) < 512);
+    assert.doesNotMatch(input.prompt, /PRIVATE_CODEX_THESIS/);
+    const parts = await Promise.all(names.map(async name => {
+      const file = path.join(input.cwd, name);
+      assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+      const content = await fs.readFile(file, 'utf8');
+      assert.ok(content.split('\n').length < 2000);
+      assert.ok(content.split('\n').every(line => line.length < 2000));
+      return content;
+    }));
+    const brief = parts.join('\n');
+    prompts.push(brief);
+    runDirs.push(input.cwd);
     requestedModels.push(input.model);
-    if (input.prompt.includes('Synthesis request:')) return { model: input.model || null, finalMessage: uxResponse('ux_product_synthesis', true) };
-    if (input.prompt.includes('Codex counterargument for this turn:')) return { model: input.model || null, finalMessage: uxResponse('ux_debate_turn') };
+    if (brief.includes('Synthesis request:')) return { model: input.model || null, finalMessage: uxResponse('ux_product_synthesis', true) };
+    if (brief.includes('Codex counterargument for this turn:')) return { model: input.model || null, finalMessage: uxResponse('ux_debate_turn') };
     return { model: input.model || null, finalMessage: uxResponse('ux_customer_journey') };
   });
 });
@@ -179,6 +194,8 @@ test('keeps Codex private thesis out of Gemini’s first prompt, then supports a
   assert.doesNotMatch(prompts[0] || '', /PRIVATE_CODEX_THESIS/);
   assert.doesNotMatch(prompts[0] || '', /must-never-reach-gemini/);
   assert.match(prompts[0] || '', /Neutral product question/);
+  assert.match(prompts[0] || '', /Onboarding.tsx/);
+  assert.doesNotMatch(prompts[0] || '', /ux-fixture|package.json|Bounded project tree/);
   const initialArtifact = await fs.readFile(String(initial.artifact_path), 'utf8');
   assert.doesNotMatch(initialArtifact, /PRIVATE_CODEX_THESIS/);
 
@@ -242,8 +259,30 @@ test('keeps Codex private thesis out of Gemini’s first prompt, then supports a
       toolName: 'ux_friction_audit',
       arguments: { request: 'Audit a secret.', codex_position: 'private', file_paths: ['.env'] },
     }),
-    (error: any) => error.uxToolError?.error_code === 'UX_CONTEXT_SENSITIVE_FILE',
+    (error: any) => error.code === 'UX_CONTEXT_SENSITIVE_FILE' && error.uxToolError?.error_code === error.code,
   );
   assert.ok(requestedModels.length > 0);
   assert.deepEqual([...new Set(requestedModels)], ['gemini-4-argon']);
+});
+
+test('delivers all parts of a large Hebrew brief without expanding the sandbox command line', async () => {
+  const text = 'א'.repeat(1799) + '🎨' + "תכנון 'פרויקט' עם תמונה ".repeat(4800)
+    + '\nשורה'.repeat(2100) + 'END_OF_CONTEXT';
+  assert.ok(Buffer.byteLength(text) > 131072);
+  await fs.writeFile(path.join(workspaceRoot, 'large.txt'), text);
+  await fs.writeFile(path.join(workspaceRoot, 'src/index.css'), 'unrequested-context'.repeat(10000));
+  await setSessionUxMode(PROFILE_ID, SESSION_KEY, { enabled: true, geminiProfileId: 'gemini-developer' });
+  const record = await getSessionUxModeRecord(PROFILE_ID, SESSION_KEY);
+  assert.ok(record);
+  const call = (file_paths: string[]) => dispatchUxConsultationForTests({
+    profileId: PROFILE_ID, sessionKey: SESSION_KEY, workspaceCwd: workspaceRoot,
+    record, toolName: 'ux_customer_journey',
+    arguments: { request: 'Assess this flow', codex_position: 'PRIVATE_CODEX_THESIS', file_paths },
+  });
+  await call([]);
+  assert.doesNotMatch(prompts.at(-1)!, /unrequested-context|END_OF_CONTEXT|PRIVATE_CODEX_THESIS/);
+  await call(['large.txt']);
+  assert.ok(prompts.at(-1)!.replaceAll('\n', '').includes(text.replaceAll('\n', '')));
+  assert.doesNotMatch(prompts.at(-1)!, /unrequested-context|PRIVATE_CODEX_THESIS/);
+  for (const dir of runDirs) await assert.rejects(fs.stat(dir), { code: 'ENOENT' });
 });
