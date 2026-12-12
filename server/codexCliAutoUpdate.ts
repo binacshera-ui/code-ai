@@ -118,7 +118,7 @@ async function resolveCodexExecutable(command: string): Promise<string | null> {
   }
 }
 
-function readInstalledVersion(command: string): string | null {
+export function readInstalledCodexCliVersion(command = resolveCodexCommand()): string | null {
   const result = spawnSync(command, ['--version'], {
     encoding: 'utf-8',
     windowsHide: true,
@@ -224,7 +224,7 @@ export async function checkForCodexCliUpdate(
     updateSnapshot = { ...updateSnapshot, enabled: true, state: 'checking', error: null };
     const command = resolveCodexCommand();
     try {
-      const currentVersion = readInstalledVersion(command);
+      const currentVersion = readInstalledCodexCliVersion(command);
       const latestVersion = await fetchLatestStableVersion();
       updateSnapshot = {
         ...updateSnapshot,
@@ -254,7 +254,7 @@ export async function checkForCodexCliUpdate(
         : inferPosixNpmPrefixFromCodexPath(executable);
       await runUpdateCommand(latestVersion, npmPrefix);
 
-      const installedVersion = readInstalledVersion(command);
+      const installedVersion = readInstalledCodexCliVersion(command);
       if (!installedVersion || compareStableVersions(installedVersion, latestVersion) < 0) {
         throw new Error(`Codex CLI stayed on ${installedVersion || currentVersion || 'unavailable'} after updating to ${latestVersion}`);
       }

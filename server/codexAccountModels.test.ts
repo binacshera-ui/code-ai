@@ -3,7 +3,10 @@ import test from 'node:test';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readCodexCatalogAccountScope, refreshCodexAccountModels } from './codexAccountModels.js';
+import { readCodexCatalogAccountScope, refreshCodexAccountModels as refreshAccountModels } from './codexAccountModels.js';
+
+const refreshCodexAccountModels = (home: string, scope: string, options: NonNullable<Parameters<typeof refreshAccountModels>[2]>) =>
+  refreshAccountModels(home, scope, { clientVersion: '0.177.3', ...options });
 
 async function fixture(t: test.TestContext) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'code-ai-model-entitlements-'));
@@ -25,6 +28,18 @@ test('refreshes stale native metadata while preserving Gemini and all vendor fie
   } });
   assert.equal(calls, 1); assert.deepEqual(result, [f.model]);
   assert.deepEqual((await f.read()).models, [f.model, f.alias]);
+});
+test('asks the account for the installed version and exposes Astra only when that catalog returns it', async t => {
+  const f = await fixture(t);
+  const scope = await readCodexCatalogAccountScope(f.home);
+  const astra = { slug: 'gpt-6.3-astra', visibility: 'list' };
+  for (const [clientVersion, models] of [['0.171.0', [f.model]], ['0.177.3', [f.model, astra]]] as const) {
+    await refreshCodexAccountModels(f.home, scope, { clientVersion, fetchImpl: async (url) => {
+      assert.equal(new URL(String(url)).searchParams.get('client_version'), clientVersion);
+      return Response.json({ models });
+    } });
+    assert.deepEqual((await f.read()).models, [...models, f.alias]);
+  }
 });
 test('account refresh preserves both registered DeepSeek suppliers but never retains guessed API aliases', async t => {
   const f = await fixture(t);

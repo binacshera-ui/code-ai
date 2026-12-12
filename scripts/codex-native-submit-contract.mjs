@@ -237,7 +237,18 @@ try {
     assert.ok(typeof rollout === 'string' && rollout.startsWith(home + path.sep));
     const contexts = (await readFile(rollout, 'utf8')).split('\n').filter(Boolean).map(JSON.parse)
       .filter(frame => frame.type === 'turn_context').map(frame => frame.payload);
-    assert.ok(contexts.some(context => context.turn_id === freshTurnId && context.collaboration_mode?.mode === 'default'));
+    const freshContext = contexts.find(context => context.turn_id === freshTurnId);
+    assert.ok(freshContext);
+    // New native rollouts omit collaboration_mode from turn_context. For this
+    // isolated thread with no other writers, read the unchanged mode from its owner.
+    let mode = freshContext.collaboration_mode?.mode;
+    if (mode === undefined) {
+      const resumed = await web.call('thread/resume', { threadId: freshThreadId, excludeTurns: true });
+      assert.equal(resumed.error, undefined);
+      assert.equal(resumed.result.thread.id, freshThreadId);
+      mode = resumed.result.collaborationMode?.mode;
+    }
+    assert.equal(mode, 'default');
     checks.freshDefaultConstructorAdmitsNoopSettingsAndCapturesDefault = true;
   }
   const started = await desktop.call('thread/start', { cwd, ephemeral: false });

@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
+import { readInstalledCodexCliVersion } from './codexCliAutoUpdate.js';
 
 interface AccountModel { slug: string; additional_speed_tiers?: unknown; service_tiers?: unknown; [key: string]: unknown }
 interface Auth { auth_mode?: string; OPENAI_API_KEY?: string; tokens?: { account_id?: string; access_token?: string } }
@@ -20,9 +21,11 @@ export async function refreshCodexAccountModels(home: string, expectedScope: str
   const before = await auth(home);
   if (scope(before) !== expectedScope || !before.tokens?.account_id || !before.tokens?.access_token
       || ['apikey', 'api_key', 'api-key'].includes((before.auth_mode || '').toLowerCase())) return null;
+  const clientVersion = options.clientVersion ?? readInstalledCodexCliVersion();
+  if (!clientVersion) return null;
   try {
     const response = await (options.fetchImpl || fetch)(
-      'https://chatgpt.com/backend-api/codex/models?client_version=' + encodeURIComponent(options.clientVersion || '0.171.0'), {
+      'https://chatgpt.com/backend-api/codex/models?client_version=' + encodeURIComponent(clientVersion), {
         headers: { Authorization: `Bearer ${before.tokens.access_token}`, 'ChatGPT-Account-ID': before.tokens.account_id },
         signal: AbortSignal.timeout(8_000),
       });
