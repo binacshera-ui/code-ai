@@ -4,6 +4,9 @@ import { workFrames, type WorkFrameScope } from './sessionWorkFrame.js';
 import { randomUUID } from 'node:crypto';
 import { beginAgentRunPreparation, agentRunPreparation, cancelAgentRunPreparation, type AgentRunPreparation } from './agentRunPreparation.mjs';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
+import { createProjectBriefs, ensureBriefRule, supportsBrief } from './projectBriefAgent.js';
+import type { BriefEdit, BriefScope } from './projectBrief.js';
+import { rebindSessionFocusMode } from './codexFocusMode.js';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
 import {
   cancelCodexRun,
@@ -119,10 +122,17 @@ import {
 
 export type AgentProfile = CodexProfile;
 
+export const projectBriefs = createProjectBriefs(acquireCodexDeploymentAdmission);
+export function submitBrief(edit: BriefEdit) {
+  try { projectBriefs.submit(edit); }
+  catch { console.warn('[project-brief] Unable to schedule background update.'); }
+}
+
 export interface AgentRunResult {
   sessionId: string;
   finalMessage: string;
   sessionTitle: string | null;
+  brief?: BriefScope & { model: string | null };
 }
 
 function classifyFailedRunNotificationOutcome(error: unknown): Exclude<SessionNotificationOutcome, 'completed'> {
@@ -541,6 +551,8 @@ async function runAdmittedAgentPrompt(
     uxModeProfileId?: string | null;
     uxModeSessionKey?: string | null;
     workFrameScope?: WorkFrameScope;
+    /** Present only for human composer turns; never use the expanded provider prompt. */
+    briefInput?: string;
     onSessionStarted?: ProviderSessionStartedHandler;
     finalNotification?: {
       profileId?: string | null;
@@ -567,7 +579,21 @@ async function runAdmittedAgentPrompt(
     console.warn('[work-frame] Could not prepare the conversation tool.');
     return 'Work Frame is unavailable for this turn. Continue normally; do not claim that a deliverable was saved there.';
   }));
-  const effectivePrompt = framePrompt ? `${prompt}\n\n${framePrompt}` : prompt;
+  const submittedAt = new Date().toISOString();
+  const brief = frameScope && options.briefInput !== undefined && supportsBrief(profile)
+    ? await prepare(async () => {
+      try {
+        const prepared = await projectBriefs.prepare(frameScope.profileId, frameScope.sessionKey, resolvedCwd);
+        if (prepared) await ensureBriefRule(profile.codexHome).catch(() => {
+          console.warn('[project-brief] Native instruction file unavailable; using inline reading rule.');
+        });
+        return prepared;
+      } catch {
+        console.warn('[project-brief] Cannot read project context.');
+        return null;
+      }
+    }) : null;
+  const effectivePrompt = [prompt, framePrompt, brief?.context].filter(Boolean).join('\n\n');
   const rebindFrame = async (target: string) => {
     if (frameScope) await workFrames.rebind(frameScope.profileId, frameScope.sessionKey, target).catch(() => {
       console.warn('[work-frame] Could not move the frame to the resumed conversation.');
@@ -587,6 +613,9 @@ async function runAdmittedAgentPrompt(
     cwd: resolvedCwd,
     onSessionStarted: async (nextSessionId: string) => {
       startedSessionId = nextSessionId;
+      if (frameScope && options.briefInput !== undefined && !options.finalNotification?.deferUntilQueueTerminal) {
+        await rebindSessionFocusMode(frameScope.profileId, frameScope.sessionKey, nextSessionId);
+      }
       await rebindFrame(nextSessionId);
       await options.onSessionStarted?.(nextSessionId);
     },
@@ -594,7 +623,7 @@ async function runAdmittedAgentPrompt(
 
   try {
     preparation?.check();
-    let result: Pick<AgentRunResult, 'sessionId' | 'finalMessage'>;
+    let result: Pick<AgentRunResult, 'sessionId' | 'finalMessage'> & { model?: string | null };
     if (profile.provider === 'claude') {
       result = await runClaudePrompt(effectivePrompt, sessionId, profile.id, attachments, providerRunOptions);
     } else if (profile.provider === 'gemini') {
@@ -655,9 +684,15 @@ async function runAdmittedAgentPrompt(
       });
     }
 
+    const briefScope = brief && { ...brief.scope, model: result.model ?? null };
+    if (briefScope && options.briefInput && !options.finalNotification?.deferUntilQueueTerminal) {
+      submitBrief({ ...briefScope, sessionId: result.sessionId, id: options.runId!,
+        messages: [{ text: options.briefInput, at: submittedAt }] });
+    }
     return {
-      ...result,
+      sessionId: result.sessionId, finalMessage: result.finalMessage,
       sessionTitle: afterDetail?.title || null,
+      ...(briefScope ? { brief: briefScope } : {}),
     };
   } catch (error) {
     await discardSessionChangeCapture(capture);

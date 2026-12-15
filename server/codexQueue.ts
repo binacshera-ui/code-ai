@@ -19,6 +19,8 @@ import {
 } from './codexService.js';
 import {
   cancelAgentRun,
+  projectBriefs,
+  submitBrief,
   getAgentSessionDetail,
   isAgentRunCancelledError,
   runAgentPrompt,
@@ -149,6 +151,8 @@ export interface CodexQueueGoalMode {
 }
 
 export interface CodexQueueItem {
+  briefInput?: string;
+  briefLive?: Array<{ id: string; text: string; at: string }>;
   id: string;
   profileId: string;
   sourceProfileId: string | null;
@@ -264,6 +268,7 @@ interface CodexQueueState {
 }
 
 interface EnqueueCodexQueueInput {
+  briefInput?: string;
   saveAsDraft?: boolean;
   capacityRetry?: CodexQueueItem['capacityRetry'];
   profileId: string;
@@ -526,9 +531,20 @@ function isDraftSessionKey(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith('draft:');
 }
 
+/** Only an acknowledged steer into this exact running turn can supplement its user input. */
+export async function recordBriefLiveInput(delivery: { id: string; profileId: string; sessionId: string; turnId: string }, text: string) {
+  if (!text) return;
+  const item = state.items.find(entry => entry.profileId === delivery.profileId && entry.sessionId === delivery.sessionId
+    && entry.nativeSubmission?.turnId === delivery.turnId && entry.status === 'running' && entry.briefInput !== undefined);
+  if (!item || item.briefLive?.some(entry => entry.id === delivery.id)) return;
+  (item.briefLive ??= []).push({ id: delivery.id, text, at: nowIso() });
+  await persistState();
+}
+
 function cloneQueueItem(item: CodexQueueItem): CodexQueueItem {
+  const { briefLive, briefInput, ...publicItem } = item;
   return {
-    ...item,
+    ...publicItem,
     capacityRetry: item.capacityRetry ? { ...item.capacityRetry } : null,
     modelRetry: normalizeCodexModelRetry(item.modelRetry),
     nativeSubmission: normalizeNativeSubmission(item.nativeSubmission, item.nativeRunId || item.id),
@@ -1440,6 +1456,8 @@ async function loadState() {
   state.items = state.items.map((item) => {
       const next: CodexQueueItem = {
         ...cloneQueueItem(item as CodexQueueItem),
+        briefInput: item.briefInput,
+        briefLive: item.briefLive,
         sourceProfileId: typeof item.sourceProfileId === 'string' && item.sourceProfileId.trim()
           ? item.sourceProfileId.trim()
           : null,
@@ -2525,6 +2543,10 @@ async function processQueueItem(item: CodexQueueItem, deploymentAdmission: { rel
     // Optional mode preparation belongs to the same failed-outcome boundary as
     // native execution. A storage error must not leave a silently running row.
     const focusModeAtRun = await getSessionFocusMode(item.sourceProfileId || item.profileId, resolvedSessionId || item.queueKey);
+    if (focusModeAtRun.projectBriefEnabled === false) {
+      delete item.briefInput;
+      delete item.briefLive;
+    }
     let workModePrompt: string | null = null;
     if (focusModeAtRun.rationalEnabled || focusModeAtRun.decisionEnabled || item.workModeRunId) {
       const previous = item.workModeRunId ? await getRationalRun(item.workModeRunId) : null;
@@ -2601,6 +2623,7 @@ async function processQueueItem(item: CodexQueueItem, deploymentAdmission: { rel
         uxModeProfileId: item.sourceProfileId || item.profileId,
         uxModeSessionKey: resolvedSessionId || item.queueKey,
         workFrameScope: { profileId: item.sourceProfileId || item.profileId, sessionKey: resolvedSessionId || item.queueKey },
+        briefInput: item.briefInput,
         finalNotification: {
           profileId: item.sourceProfileId || item.profileId,
           sessionKey: resolvedSessionId || item.queueKey,
@@ -2715,6 +2738,18 @@ async function processQueueItem(item: CodexQueueItem, deploymentAdmission: { rel
       return;
     }
 
+    // At this point the foreground run and all its outcome checks succeeded.
+    // Register the background work before exposing completion to the next reader.
+    if (result.brief) submitBrief({
+      ...result.brief, sessionId: result.sessionId, id: queueNotificationDedupeKey(item),
+      messages: [
+        ...(item.briefInput ? [{ text: item.briefInput, at: item.createdAt }] : []),
+        ...(item.briefLive || []).map(({ text, at }) => ({ text, at })),
+      ],
+    });
+    delete item.briefLive;
+    // A recurring schedule is one user instruction, not a fresh wish on every tick.
+    if (item.briefInput !== undefined) item.briefInput = '';
     if (isRecurringItem(item)) {
       applyRecurringResult(item, 'completed', {
         sessionId: result.sessionId,
@@ -2981,6 +3016,8 @@ export async function startCodexQueueWorker() {
   }
 
   workerStopping = false;
+  try { projectBriefs.start(); }
+  catch { console.warn('[project-brief] Editor state unavailable; continuing normal queue processing.'); }
   workerStarted = true;
   workerInterval = setInterval(() => {
     void tickWorker();
@@ -2991,6 +3028,7 @@ export async function startCodexQueueWorker() {
 
 export async function shutdownCodexQueueWorker(): Promise<void> {
   workerStopping = true;
+  await projectBriefs.close();
   if (workerInterval) {
     clearInterval(workerInterval);
     workerInterval = null;
@@ -3328,6 +3366,7 @@ export async function enqueueCodexQueueItem(input: EnqueueCodexQueueInput): Prom
       ? input.permissionModeId.trim()
       : null,
     prompt: input.prompt.trim(),
+    ...(input.briefInput !== undefined ? { briefInput: input.briefInput } : {}),
     promptPreview: typeof input.promptPreview === 'string' && input.promptPreview.trim()
       ? input.promptPreview.trim()
       : trimPreview(input.prompt),
@@ -3562,6 +3601,7 @@ export async function retryCodexQueueItem(
       return cloneQueueItem(existing);
     }
     const retry = cloneQueueItem(item);
+    retry.briefInput = item.briefInput;
     const at = nowIso();
     Object.assign(retry, {
       id: randomUUID(), retryOfItemId: item.id, clientRequestId: `retry:${item.id}`,

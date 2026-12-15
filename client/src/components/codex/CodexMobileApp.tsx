@@ -33,6 +33,7 @@ import { failureKindLabel, queueFailureKind, latestNativeTimelineFailure, type C
 import { FocusModeDialog } from './FocusModeDialog';
 import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
+import { ProjectBriefControl } from './ProjectBriefControl';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -25852,10 +25853,18 @@ export function CodexMobileApp() {
         workModesError={workModes.error}
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
-        workFrameControl={workFrameAvailable && profileId && currentQueueKey ? <WorkFrameModeControl
-          serverId={serverId} profileId={profileId} sessionKey={currentQueueKey} request={fetchJsonForServer}
-          onOpen={() => { setIsModePickerDialogOpen(false); setIsWorkFrameOpen(true); }}
-        /> : null}
+        workFrameControl={profileId && currentQueueKey ? <>
+          {currentProfile?.provider === 'codex' && (!currentProfile.mode || currentProfile.mode === 'standard')
+            && workModes.loaded && typeof workModes.mode.projectBriefEnabled === 'boolean' &&
+            <ProjectBriefControl key={JSON.stringify([workModes.scope, activeComposerCwd, workModes.mode.projectBriefEnabled])}
+              serverId={serverId} profileId={profileId} sessionKey={currentQueueKey} cwd={activeComposerCwd}
+              request={fetchJsonForServer} enabled={workModes.mode.projectBriefEnabled} saving={workModes.saving}
+              toggle={() => void workModes.save({ projectBriefEnabled: !workModes.mode.projectBriefEnabled })} />}
+          {workFrameAvailable && <WorkFrameModeControl
+            serverId={serverId} profileId={profileId} sessionKey={currentQueueKey} request={fetchJsonForServer}
+            onOpen={() => { setIsModePickerDialogOpen(false); setIsWorkFrameOpen(true); }}
+          />}
+        </> : null}
         isProfessionalModeSelected={isProfessionalModeSelected}
         isAnnotationsModeSelected={isAnnotationsModeSelected}
         isGoalModeSelected={isGoalModeSelected}

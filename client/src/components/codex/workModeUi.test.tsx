@@ -4,11 +4,20 @@ import fs from 'node:fs/promises';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {WorkModeCards,WorkModeBadges} from './WorkModeCards';
 import {FocusModeDialog} from './FocusModeDialog';
+import {ProjectBriefControl} from './ProjectBriefControl';
 import {WorkModeStatusView,WorkModeLauncher,workModeLauncherSummary,casesForConversation,visibleRationalRun,caseStatusLabel,type WorkModeCase} from './WorkModeStatus';
 import {activeWorkModeLabels,emptyWorkModePreferences,workModePatch,incidentCenterLink} from './workModePreferences';
 import type {CodexRationalRun} from '../../../../shared/codexWorkModes';
 const none=()=>{},mode={...emptyWorkModePreferences(),rationalEnabled:true,decisionEnabled:true};
 const html=(node:any)=>renderToStaticMarkup(node);
+test('brief switch exposes its per-chat state and only offers a preview while enabled', () => {
+  for (const enabled of [true, false]) {
+    const markup = html(<ProjectBriefControl serverId="test" profileId="one" cwd="/test" sessionKey="chat"
+      saving={false} toggle={none} request={async () => { throw new Error('unexpected read'); }} enabled={enabled} />);
+    assert.ok(markup.includes('role="switch"') && markup.includes(`aria-checked="${enabled}"`));
+    assert.equal(markup.includes('קרא את הבריף'), enabled);
+  }
+});
 const run:CodexRationalRun={runId:'run-1',attemptId:'attempt-1',profileId:'developer',sessionKey:'session-1',enabled:true,status:'running',startedAt:'2026-10-20T10:00:00Z',planningDeadlineAt:null,plannedAt:'2026-10-20T10:00:10Z',deadlineAt:'2026-10-20T10:03:00Z',currentTaskId:'task-2',taskMinutes:5,tasks:[{id:'task-1',title:'First',estimatedMinutes:1,status:'completed',deadlineAt:'2026-10-20T10:01:00Z',completedAt:'2026-10-20T10:00:50Z',evidence:'CPU verified exit 0'},{id:'task-2',title:'Second',estimatedMinutes:2,status:'pending',deadlineAt:'2026-10-20T10:03:00Z',completedAt:null,evidence:null}],expiredAt:null,holdReleasedAt:null,finishedAt:null,outcome:null};
 const incident:WorkModeCase={caseId:'case-1',title:'Decision needed',summary:'Observed failure, awaiting operator choice',status:'waiting_operator',updatedAt:'2026-10-20T10:01:00Z',investigatorProfileId:'developer',investigatorSessionId:'session-1'};
 test('each work mode is a first-class independent card with persisted active state',()=>{const s=html(<WorkModeCards mode={mode} available loaded error={null} onOpen={none} onRetry={none}/>);for(const k of['rational','decision','focus'])assert.ok(s.includes(`data-work-mode="${k}"`));assert.equal((s.match(/aria-pressed="true"/g)||[]).length,2);assert.ok(s.includes('מצב הגיוני')&&s.includes('מצב הכרעה')&&s.includes('כבוי'));});

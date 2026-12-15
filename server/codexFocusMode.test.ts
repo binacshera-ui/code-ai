@@ -84,6 +84,20 @@ test('profile/session persistence, edits, draft rebind and deletion stay isolate
   assert.equal(JSON.parse(await fs.readFile(modeFile, 'utf8')).modesByKey['profile-one:real-session'], undefined);
 });
 
+test('brief starts enabled for old and new conversations, and opt-out follows a draft independently', async () => {
+  const initial = await api.getSessionFocusMode('one', 'draft:brief');
+  assert.equal(initial.projectBriefEnabled, true);
+  const off = await api.setSessionFocusMode('one', 'draft:brief', { projectBriefEnabled: false });
+  assert.ok(off.projectBriefEpoch);
+  await api.setSessionFocusMode('one', 'draft:brief', { rationalEnabled: true });
+  await api.rebindSessionFocusMode('one', 'draft:brief', 'bound');
+  assert.equal((await api.getSessionFocusMode('one', 'bound')).projectBriefEnabled, false);
+  assert.equal((await api.getSessionFocusMode('two', 'bound')).projectBriefEnabled, true);
+  const on = await api.setSessionFocusMode('one', 'bound', { projectBriefEnabled: true });
+  assert.equal(on.projectBriefEpoch, off.projectBriefEpoch);
+  assert.equal(on.rationalEnabled, true);
+});
+
 test('a failed persistence write does not poison later saves', async () => {
   const modeRoot = path.join(root, 'local', 'focus-mode');
   const parked = path.join(root, 'local', 'parked-focus-mode');

@@ -21,6 +21,8 @@ import {
   buildPromptWithAttachments,
 } from './codexService.js';
 import { appendCodexLiveMessage, codexLiveInputCapability } from './codexLiveMessages.js';
+import { composerText } from './projectBrief.js';
+import { supportsBrief } from './projectBriefAgent.js';
 import { withCodexMessageAdmission, shouldAppendLiveMessage } from './codexMessageAdmission.mjs';
 import {
   cancelAgentCodexDeviceAuth,
@@ -44,6 +46,7 @@ import {
   updateAgentMultiAgentMode,
   updateAgentPermissionMode,
   updateAgentResponseSpeed,
+  projectBriefs,
 } from './agentService.js';
 import { CLIENT_CRASH_LOG } from './codexCrashLogs.js';
 import {
@@ -54,6 +57,7 @@ import {
   getCodexQueueItem,
   getCodexQueueItemSession,
   findCodexQueueRequest,
+  recordBriefLiveInput,
   listCodexQueueItems,
   listCodexQueueCompletionTimes,
   readCodexQueueSessionState,
@@ -3970,6 +3974,24 @@ router.post('/session-ux-mode', requireCodexAccess, async (req, res) => {
   }
 });
 
+router.get('/project-brief', requireCodexAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const profile = findConfiguredProfile(String(req.query.profileId || ''));
+    const key = String(req.query.sessionKey || '');
+    if (!profile || !supportsBrief(profile) || !key || typeof req.query.cwd !== 'string' || !req.query.cwd) {
+      res.status(400).json({ error: 'Project, profile and conversation required' }); return;
+    }
+    const session = await resolveCodexQueueSessionId(key) || key;
+    if ((await getSessionFocusMode(profile.id, session)).projectBriefEnabled === false) {
+      res.status(409).json({ error: 'מצב בריף פרויקט כבוי בשיחה הזאת' }); return;
+    }
+    const { resolvedPath } = await resolveCodexFolderPath(req.query.cwd, profile.id);
+    const { text, updatedAt, status } = projectBriefs.read(profile.id, resolvedPath);
+    res.json({ text, updatedAt, status });
+  } catch { res.status(400).json({ error: 'לא ניתן לקרוא את בריף הפרויקט' }); }
+});
+
 router.get('/session-focus-mode', requireCodexAccess, async (req, res) => {
   try {
     const profileId = typeof req.query.profileId === 'string' ? req.query.profileId.trim() : '';
@@ -3997,7 +4019,7 @@ router.post('/session-focus-mode', requireCodexAccess, async (req, res) => {
     const sessionKey = await resolveCodexQueueSessionId(key) || key;
     await rebindSessionFocusMode(profileId, key, sessionKey);
     const current = await getSessionFocusModeRecord(profileId, sessionKey);
-    for (const name of ['rationalEnabled', 'decisionEnabled']) {
+    for (const name of ['rationalEnabled', 'decisionEnabled', 'projectBriefEnabled']) {
       if (raw[name] !== undefined && typeof raw[name] !== 'boolean') throw new Error(`${name} must be boolean`);
     }
     for (const [name, max] of [['planningMinutes', 30], ['taskMinutes', 240]] as const) {
@@ -4006,7 +4028,7 @@ router.post('/session-focus-mode', requireCodexAccess, async (req, res) => {
       }
     }
     const mode = await validateSessionFocusMode(profile, { enabled: raw.enabled, goal: raw.goal,
-      rationalEnabled: raw.rationalEnabled, decisionEnabled: raw.decisionEnabled,
+      rationalEnabled: raw.rationalEnabled, decisionEnabled: raw.decisionEnabled, projectBriefEnabled: raw.projectBriefEnabled,
       planningMinutes: raw.planningMinutes, taskMinutes: raw.taskMinutes }, current);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ focusMode: await setSessionFocusMode(profileId, sessionKey, mode) });
@@ -5646,11 +5668,14 @@ const handleMessageCreate = async (req: Request, res: Response) => {
       })
       .filter((attachment: CodexUploadedAttachment | null): attachment is CodexUploadedAttachment => Boolean(attachment));
 
+    const briefInput = supportsBrief(configuredProfile) && profileId === visibleProfileId
+      ? composerText(prompt, promptPreview) : undefined;
     // A saved question is not a run: no mode expansion, context consumption,
     // support turn, execution tick or completion notification may occur here.
     if (req.path === '/queue/drafts' || req.body?.saveAsDraft === true) {
       const item = await enqueueCodexQueueItem({
         saveAsDraft: true,
+        briefInput,
         profileId,
         sourceProfileId: visibleProfileId,
         queueKey,
@@ -5676,7 +5701,12 @@ const handleMessageCreate = async (req: Request, res: Response) => {
         input: [{ type: 'text', text: message.promptText }, ...message.imagePaths.map(file => ({ type: 'localImage' as const, path: file }))],
         contextText: message.promptText,
       });
-      if (delivery) { res.json({ delivery }); return; }
+      if (delivery) {
+        if (briefInput) await recordBriefLiveInput(delivery, briefInput).catch(() => {
+          console.warn('[project-brief] Unable to record delivered change.');
+        });
+        res.json({ delivery }); return;
+      }
     }
 
     const isDraftTarget = isDraftSessionKey(sessionId) || isDraftSessionKey(queueKey);
@@ -5845,6 +5875,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
           sessionId,
           cwd: cwd || readyProjectMode.frontendRoot,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -5966,6 +5997,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
           sessionId,
           cwd,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6022,6 +6054,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
           sessionId,
           cwd,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6069,6 +6102,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
           sessionId,
           cwd,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6115,6 +6149,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
       sessionId,
       cwd,
       prompt: effectivePrompt,
+      briefInput,
       promptPreview: effectivePromptPreview,
       contextPrefix: combinedContextPrefix || undefined,
       sessionInstruction: effectiveSessionInstruction,
@@ -6325,6 +6360,8 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
       })
       : null;
     const providerPrompt = supportEnvelope?.compiledPrompt || prompt;
+    const briefInput = supportsBrief(configuredProfile) && profileId === visibleProfileId
+      ? composerText(prompt, promptPreview) : undefined;
     const sessionContextKey = sessionId || effectiveQueueKey;
     const sessionContextSelection = await getSessionContextSelection(visibleProfileId, sessionContextKey);
     const sessionBrowserModeRecord = await getSessionBrowserModeRecord(visibleProfileId, sessionContextKey);
@@ -6474,6 +6511,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
           reasoningEffort: executionConfig.reasoningEffort,
           permissionModeId: executionConfig.permissionModeId,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6658,6 +6696,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
           reasoningEffort: executionConfig.reasoningEffort,
           permissionModeId: executionConfig.permissionModeId,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6722,6 +6761,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
           reasoningEffort: executionConfig.reasoningEffort,
           permissionModeId: executionConfig.permissionModeId,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6777,6 +6817,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
           reasoningEffort: executionConfig.reasoningEffort,
           permissionModeId: executionConfig.permissionModeId,
           prompt: stepPrompt,
+          briefInput: index === 0 ? briefInput : undefined,
           promptPreview: spec.promptPreview,
           contextPrefix: combinedContextPrefix || undefined,
           sessionInstruction: effectiveSessionInstruction,
@@ -6835,6 +6876,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
         phoneModeProfileId: visibleProfileId,
         phoneModeSessionKey: supportSessionKey,
         workFrameScope: { profileId: visibleProfileId, sessionKey: supportSessionKey },
+        briefInput,
         finalNotification: {
           profileId: visibleProfileId,
           sessionKey: supportSessionKey,
@@ -6944,6 +6986,7 @@ router.post('/ask', requireCodexAccess, async (req, res) => {
       reasoningEffort: executionConfig.reasoningEffort,
       permissionModeId: executionConfig.permissionModeId,
       prompt: providerPrompt,
+      briefInput,
       promptPreview: supportEnvelope?.promptPreview || promptPreview,
       contextPrefix: combinedContextPrefix || undefined,
       sessionInstruction: effectiveSessionInstruction,

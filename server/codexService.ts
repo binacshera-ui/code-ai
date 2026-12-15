@@ -1,5 +1,6 @@
 import { agentRunPreparation } from './agentRunPreparation.mjs';
 import { resolveCodexExecutionSelection } from './codexExecutionSelection.js';
+import { withoutBriefContext } from './projectBrief.js';
 import { getCodexApiModel, isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { sessionListLimit } from './sessionListLimit.js';
 import { readCodexRetryObservation } from './codexRetryObservation.mjs';
@@ -412,6 +413,7 @@ interface SessionSummaryHints {
 interface CodexRunResult {
   sessionId: string;
   finalMessage: string;
+  model: string | null;
 }
 
 export interface CodexExecutionConfig {
@@ -1866,7 +1868,7 @@ async function extractSessionSummaryHints(
     }
 
     if (eventType === 'user_message' && typeof payload.message === 'string') {
-      const text = payload.message.trim();
+      const text = withoutBriefContext(payload.message.trim());
       if (!cwdOverride) {
         cwdOverride = parseInjectedWorkspacePath(text);
       }
@@ -1949,7 +1951,7 @@ async function extractSessionSummaryHints(
     }
 
     if (eventType === 'user_message' && typeof payload.message === 'string') {
-      endPreview = trimPreview(payload.message.trim());
+      endPreview = trimPreview(withoutBriefContext(payload.message.trim()));
       break;
     }
   }
@@ -2353,7 +2355,7 @@ async function parseSessionFile(
 
         if (eventType === 'user_message' && typeof payload.message === 'string') {
           const identity={...(payload.nativeItemId?{nativeItemId:payload.nativeItemId}:{}),...(payload.clientUserMessageId?{clientUserMessageId:payload.clientUserMessageId}:{}),messageProjectionSource:payload.messageProjectionSource};
-          const text = payload.message.trim();
+          const text = withoutBriefContext(payload.message.trim());
           const entryId = `${sessionId}-user-${messageCount}`;
           const compactClone = parseCompactClonePrompt(text);
 
@@ -3550,7 +3552,7 @@ async function sliceSessionLinesForFork(
         matchedLineIndex = index;
         matchedRole = 'user';
         matchedKind = 'prompt';
-        matchedText = payload.message.trim();
+        matchedText = withoutBriefContext(payload.message.trim());
         forkedAt = timestamp;
         break;
       }
@@ -5308,7 +5310,7 @@ export async function runCodexPrompt(
     : promptText;
   const queueKey = buildProviderRunQueueKey(profile.id, sessionId, options.runId);
   const executionConfig = await prepare(() => resolveCodexExecutionConfig(profile, options.executionConfig));
-  const { modelProvider, modelCatalogJson, serviceTier: configuredServiceTier } = await prepare(() => readCodexExecutionDefaults(profile));
+  const { modelProvider, modelCatalogJson, model: configuredModel, serviceTier: configuredServiceTier } = await prepare(() => readCodexExecutionDefaults(profile));
   const speedModel = (await prepare(() => loadCodexAvailableModels(profile))).find(model => model.slug === executionConfig.model);
   const serviceTier = normalizeCodexServiceTierConfigValue(selectedCodexResponseSpeed(
     speedModel?.availableResponseSpeedIds || [], configuredServiceTier));
@@ -5539,7 +5541,8 @@ export async function runCodexPrompt(
       void invalidateSessionCatalog(profile.id, { deletePersisted: false })
         .then(() => refreshSessionCatalog(profile))
         .catch(() => console.error('Failed to refresh Codex session catalog after completion'));
-      return { sessionId: result.sessionId, finalMessage: result.lastMessage || 'Codex completed without a final assistant message.' };
+      return { sessionId: result.sessionId, model: executionConfig.model ?? configuredModel,
+        finalMessage: result.lastMessage || 'Codex completed without a final assistant message.' };
     } catch (error) {
       if (error instanceof CodexAppServerCancelledError || activeCodexRuns.get(activeRunId)?.cancelRequested) {
         throw new CodexRunCancelledError();

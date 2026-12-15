@@ -12,6 +12,9 @@ export interface CodexSessionFocusMode {
   planningMinutes: number;
   taskMinutes: number;
   decisionEnabled: boolean;
+  projectBriefEnabled?: boolean;
+  /** Invalidates work captured before a conversation was opted out, even after re-enabling. */
+  projectBriefEpoch?: string;
   createdAt: string | null;
   updatedAt: string | null;
 }
@@ -23,6 +26,7 @@ export interface CodexSessionFocusModeInput {
   planningMinutes?: number;
   taskMinutes?: number;
   decisionEnabled?: boolean;
+  projectBriefEnabled?: boolean;
 }
 
 interface FocusModeState {
@@ -57,6 +61,8 @@ function normalizeMode(
     goal: cleanGoal(candidate.goal === undefined ? current.goal : candidate.goal),
     rationalEnabled: candidate.rationalEnabled === undefined ? current.rationalEnabled : candidate.rationalEnabled === true,
     decisionEnabled: candidate.decisionEnabled === undefined ? current.decisionEnabled : candidate.decisionEnabled === true,
+    projectBriefEnabled: candidate.projectBriefEnabled ?? current.projectBriefEnabled ?? true,
+    projectBriefEpoch: record.projectBriefEpoch ?? current.projectBriefEpoch ?? '',
     planningMinutes: Number.isInteger(candidate.planningMinutes) && candidate.planningMinutes! >= 1 && candidate.planningMinutes! <= 30
       ? candidate.planningMinutes! : current.planningMinutes,
     taskMinutes: Number.isInteger(candidate.taskMinutes) && candidate.taskMinutes! >= 1 && candidate.taskMinutes! <= 240
@@ -108,7 +114,7 @@ async function persist(): Promise<void> {
 
 export function createEmptySessionFocusMode(): CodexSessionFocusMode {
   return { enabled: false, goal: '', rationalEnabled: false, planningMinutes: 3, taskMinutes: 15,
-    decisionEnabled: false, createdAt: null, updatedAt: null };
+    decisionEnabled: false, projectBriefEnabled: true, projectBriefEpoch: '', createdAt: null, updatedAt: null };
 }
 
 export async function validateSessionFocusMode(
@@ -148,6 +154,8 @@ export async function setSessionFocusMode(
     createdAt: previous?.createdAt || timestamp,
     updatedAt: timestamp,
   };
+  record.projectBriefEpoch = previous?.projectBriefEpoch || '';
+  if (!record.projectBriefEnabled && previous?.projectBriefEnabled !== false) record.projectBriefEpoch = randomUUID();
   state.modesByKey[key] = record;
   await persist();
   return { ...record };

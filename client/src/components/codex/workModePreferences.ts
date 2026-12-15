@@ -1,5 +1,6 @@
 export interface WorkModePreferences {
   enabled:boolean;goal:string;rationalEnabled:boolean;decisionEnabled:boolean;
+  projectBriefEnabled?:boolean;
 }
 export type WorkModeKind='focus'|'rational'|'decision';
 export const emptyWorkModePreferences=():WorkModePreferences=>({enabled:false,goal:'',rationalEnabled:false,decisionEnabled:false});
