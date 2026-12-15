@@ -10,7 +10,7 @@ import { getProfileSpawnIdentity } from './providerRuntimeOwnership.js';
 import { getProviderProcessSpawnOptions, terminateProviderProcessTree } from './providerProcessLifecycle.js';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
-import { ProjectBriefs, briefEditorInstructions, readingRule, type BriefEditor } from './projectBrief.js';
+import { ProjectBriefs, briefEditorInstructions, projectKey, readingRule, type BriefEditor } from './projectBrief.js';
 
 export function supportsBrief(profile: CodexProfileConfig) {
   return profile.provider === 'codex' && (!profile.mode || profile.mode === 'standard') && !profile.internalOnly;
@@ -47,7 +47,7 @@ async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd
   const root = config.split(/^\s*\[/m, 1)[0];
   const provider = root.match(/^model_provider\s*=\s*["']([^"']+)/m)?.[1] || 'openai';
   const selected = model || root.match(/^model\s*=\s*["']([^"']+)/m)?.[1];
-  const args = ['exec', '--ephemeral', '--ignore-user-config', '--skip-git-repo-check', '--json',
+  const args = ['exec', '-C', cwd, '--ignore-user-config', '--skip-git-repo-check', '--json',
     '--sandbox', 'read-only', '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
     '-c', 'project_doc_max_bytes=0', '-c', 'agents.max_depth=0', '--enable', 'skip_host_skill_discovery'];
   for (const feature of ['shell_tool', 'unified_exec', 'hooks', 'plugins', 'apps', 'computer_use',
@@ -90,10 +90,11 @@ async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd
   if (entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'low')) {
     args.push('-c', 'model_reasoning_effort="low"');
   }
-  return { args: [...args, '--model', entry.slug, '-'], editorModel: entry.slug };
+  return { args: [...args, '--model', entry.slug], editorModel: entry.slug };
 }
 
-export async function runBriefEditor(profile: CodexProfileConfig, model: string | null, prompt: string, signal: AbortSignal) {
+export async function runBriefEditor(profile: CodexProfileConfig, model: string | null, prompt: string, signal: AbortSignal,
+  key: string, threadId: string | null) {
   const identity = getProfileSpawnIdentity(profile);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-ai-brief-'));
   const cwd = path.join(root, 'workspace');
@@ -102,14 +103,20 @@ export async function runBriefEditor(profile: CodexProfileConfig, model: string 
     LANG: process.env.LANG, SystemRoot: process.env.SystemRoot };
   try {
     // --ignore-user-config still includes the profile's global AGENTS.md.
-    // Link only the existing auth store, outside the editor's working directory.
+    // Keep only this folder's native rollouts across runs. The editor never
+    // shares a session index with normal chats, which could run tools.
     await fs.mkdir(home, { mode: 0o700 });
     await fs.mkdir(cwd, { mode: 0o700 });
+    const sessions = path.join(profile.codexHome, 'code-ai-brief-sessions', key);
+    await fs.mkdir(sessions, { mode: 0o700, recursive: true });
+    await fs.symlink(sessions, path.join(home, 'sessions'), 'junction');
     await fs.symlink(path.resolve(profile.codexHome, 'auth.json'), path.join(home, 'auth.json'));
     if (identity.uid !== undefined && identity.gid !== undefined) {
-      for (const dir of [home, cwd, root]) await fs.chown(dir, identity.uid, identity.gid);
+      for (const dir of [path.dirname(sessions), sessions, home, cwd, root]) await fs.lchown(dir, identity.uid, identity.gid);
     }
     const { args, editorModel } = await editorArgs(profile, model, cwd, env, identity, signal);
+    if (threadId) args.push('resume', threadId);
+    args.push('-');
     signal.throwIfAborted();
     const child = spawn(process.env.CODEX_BIN || 'codex', args, {
       cwd, ...getProviderProcessSpawnOptions(), ...identity, stdio: ['pipe', 'pipe', 'ignore'],
@@ -118,7 +125,7 @@ export async function runBriefEditor(profile: CodexProfileConfig, model: string 
     const stop = () => { terminateProviderProcessTree(child); };
     signal.addEventListener('abort', stop, { once: true });
     try {
-      let output = '', completed = false, invalid = false;
+      let output = '', completed = false, invalid = false, started = '';
       const closed = new Promise<number | null>((resolve, reject) => {
         child.once('error', reject);
         child.once('close', resolve);
@@ -128,19 +135,24 @@ export async function runBriefEditor(profile: CodexProfileConfig, model: string 
       lines.on('line', line => {
         try {
           const event = JSON.parse(line);
+          if (event.type === 'thread.started') started = event.thread_id;
           if (event.type === 'item.completed' && event.item?.type === 'agent_message') output = event.item.text;
           if (event.type === 'turn.completed') {
             completed = true;
             const usage = event.usage;
-            console.info('[project-brief] Usage', { model: editorModel, input: usage?.input_tokens,
+            // exec resume reports the totals for this thread, not a new bill per edit.
+            console.info('[project-brief] Thread usage', { model: editorModel, project: key.slice(0, 12),
+              resumed: !!threadId, input: usage?.input_tokens,
               cached: usage?.cached_input_tokens, output: usage?.output_tokens });
           }
           if (event.type === 'turn.failed') invalid = true;
         } catch { invalid = true; }
       });
       child.stdin.end(prompt);
-      if (await closed !== 0 || !completed || invalid || signal.aborted) throw new Error('Brief editor did not complete');
-      return output;
+      if (await closed !== 0 || !completed || invalid || signal.aborted || !started || (threadId && started !== threadId)) {
+        throw new Error('Brief editor did not complete on the requested thread');
+      }
+      return { text: output, threadId: started };
     } finally { signal.removeEventListener('abort', stop); }
   } finally { await fs.rm(root, { force: true, recursive: true, maxRetries: 3 }); }
 }
@@ -154,9 +166,10 @@ const editor: BriefEditor = async (job, current, signal) => {
   });
   try {
     await assertSubscriptionQuotaAllowed(profile, { model: job.model });
-    const data = JSON.stringify({ current: current.text, latestUserMessageAt: current.through, messages: job.messages });
+    const data = JSON.stringify({ current: current.text, latestUserMessageAt: current.through,
+      source: job.manual ? 'direct' : 'conversation', messages: job.messages });
     return await runBriefEditor(profile, job.model, data,
-      AbortSignal.any([signal, quota.signal, AbortSignal.timeout(120_000)]));
+      AbortSignal.any([signal, quota.signal, AbortSignal.timeout(120_000)]), projectKey(job.profileId, job.cwd), current.threadId);
   } finally {
     unsubscribe();
   }

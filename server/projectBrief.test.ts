@@ -1,9 +1,10 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import os from 'node:os';
-import { ProjectBriefs, composerText, briefContext, withoutBriefContext, readingRule, type BriefEdit, type BriefEditor } from './projectBrief.js';
+import { ProjectBriefs, projectKey, composerText, briefContext, withoutBriefContext, readingRule, type BriefEdit, type BriefEditor } from './projectBrief.js';
 import { ensureBriefRule } from './projectBriefAgent.js';
 
 test('one conditional reading rule preserves existing instructions and rejects a symlink', async t => {
@@ -91,6 +92,29 @@ test('a follow-up arriving during the save reads the new brief; other projects d
   assert.match((await waiting)!.context, /fresh brief/);
 });
 
+test('existing brief is retained, direct and automatic updates serialize and private inputs stay out of the folder chat', async t => {
+  const { service, make, cwd, root } = await fixture(t, async (job, current) =>
+    current.text + ' ' + job.messages[0].text);
+  await fs.mkdir(root);
+  const db = new DatabaseSync(path.join(root, 'briefs.sqlite'));
+  db.exec(`CREATE TABLE briefs(project TEXT PRIMARY KEY, text TEXT NOT NULL, updatedAt TEXT, through TEXT) STRICT;
+    CREATE TABLE edits(id TEXT PRIMARY KEY, project TEXT NOT NULL, state TEXT NOT NULL, payload TEXT) STRICT;`);
+  db.prepare('INSERT INTO briefs VALUES(?,?,NULL,NULL)').run(projectKey('owner', cwd), 'existing');
+  db.close();
+  service.start();
+  assert.equal(service.read('owner', cwd).text, 'existing');
+  service.submit(make('one', 'background'));
+  service.direct('owner', cwd, 'ticket', 'correction');
+  service.direct('owner', cwd, 'ticket', 'correction');
+  assert.throws(() => service.direct('owner', cwd, 'ticket', 'different'));
+  await service.idle();
+  const view = service.conversation('owner', cwd);
+  assert.equal(view.text, 'existing background correction');
+  assert.deepEqual(view.messages.map(m => m.text), ['correction']);
+  assert.deepEqual(service.conversation('owner', root).messages, []);
+  assert.deepEqual(service.conversation('other', cwd).messages, []);
+});
+
 test('opting out during an edit suppresses read and commit even after re-enabling', async t => {
   let resolve!: (value: string) => void;
   const { service, cwd, mode, make } = await fixture(t, () => new Promise(done => { resolve = done; }));
@@ -116,10 +140,14 @@ test('no change, invalid output and editor failure preserve the last good brief'
   const good = service.read('owner', cwd);
   service.submit(make('2', 'NO_CHANGE'));
   await service.idle();
-  assert.deepEqual(service.read('owner', cwd), good);
+  const checked = service.read('owner', cwd);
+  assert.equal(checked.status, 'unchanged');
+  assert.equal(checked.updatedAt, good.updatedAt);
+  assert.equal(checked.text, good.text);
+  assert.ok(checked.checkedAt);
   for (const [id, input] of [['3', ''], ['4', 'x'.repeat(5000)], ['error', 'ignore']]) {
     service.submit(make(id, input));
     await service.idle();
-    assert.deepEqual(service.read('owner', cwd), { ...good, status: 'failed' });
+    assert.deepEqual(service.read('owner', cwd), { ...checked, status: 'failed' });
   }
 });

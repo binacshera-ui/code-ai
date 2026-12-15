@@ -4,12 +4,19 @@ import fs from 'node:fs/promises';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {WorkModeCards,WorkModeBadges} from './WorkModeCards';
 import {FocusModeDialog} from './FocusModeDialog';
-import {ProjectBriefControl} from './ProjectBriefControl';
+import {ProjectBriefControl, ProjectBriefTopic} from './ProjectBriefControl';
 import {WorkModeStatusView,WorkModeLauncher,workModeLauncherSummary,casesForConversation,visibleRationalRun,caseStatusLabel,type WorkModeCase} from './WorkModeStatus';
 import {activeWorkModeLabels,emptyWorkModePreferences,workModePatch,incidentCenterLink} from './workModePreferences';
 import type {CodexRationalRun} from '../../../../shared/codexWorkModes';
 const none=()=>{},mode={...emptyWorkModePreferences(),rationalEnabled:true,decisionEnabled:true};
 const html=(node:any)=>renderToStaticMarkup(node);
+test('a pinned folder topic offers one isolated brief chat without starting an edit', () => {
+  const markup = html(<ProjectBriefTopic serverId="test" profileId="one" cwd="/test"
+    request={async () => { throw new Error('must not fetch unopened folders'); }} />);
+  assert.ok(markup.includes('מוח הפרויקט'));
+  assert.equal(markup.split('שיחת הבריף').length, 2);
+  assert.ok(!markup.includes('<textarea'));
+});
 test('brief switch exposes its per-chat state and only offers a preview while enabled', () => {
   for (const enabled of [true, false]) {
     const markup = html(<ProjectBriefControl serverId="test" profileId="one" cwd="/test" sessionKey="chat"

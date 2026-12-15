@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 
-test('installed Codex runs the ephemeral editor against loopback with isolated test credentials',
+test('installed Codex resumes one folder editor for background and direct changes with isolated test credentials',
   { skip: process.env.CODE_AI_BRIEF_NATIVE_TEST !== '1' }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'brief-native-'));
     let cleanup: (() => Promise<void>) | undefined;
@@ -28,7 +28,8 @@ test('installed Codex runs the ephemeral editor against loopback with isolated t
       requests.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const item = { id: 'msg_1', type: 'message', phase: 'final_answer', role: 'assistant',
-        content: [{ type: 'output_text', text: requests.length % 2 === 0 ? 'brief fixture' : 'regular reply' }] };
+        content: [{ type: 'output_text', text: requests.length === 8 ? 'corrected manually'
+          : requests.length === 6 ? 'updated on resume' : requests.length % 2 === 0 ? 'brief fixture' : 'regular reply' }] };
       for (const event of [
         { type: 'response.created', response: { id: 'response_1' } },
         { type: 'response.output_item.done', output_index: 0, item },
@@ -112,8 +113,8 @@ test('installed Codex runs the ephemeral editor against loopback with isolated t
       const body = await preview.json() as { text?: string; status?: string };
       if (key === 'off') assert.equal(body.text, undefined);
       else {
-        assert.equal(body.status, 'done');
-        assert.equal(body.text, 'brief fixture');
+        assert.equal(body.status, key === 'second' ? 'unchanged' : 'done');
+        assert.equal(body.text, key === 'resume' ? 'updated on resume' : 'brief fixture');
       }
     }
     assert.equal(requests.length, 7);
@@ -134,4 +135,23 @@ test('installed Codex runs the ephemeral editor against loopback with isolated t
     const tools = [requests[1].tools, ...requests[1].input.map((item: any) => item.tools)];
     assert.doesNotMatch(JSON.stringify(tools), /"(shell|exec|exec_command|apply_patch|mcp|spawn_agent|image_generation|create_goal)"/);
     assert.equal(requests[1].reasoning.effort, 'low');
+    assert.match(JSON.stringify(requests[3].input), /first/);
+    await projectBriefs.close();
+    projectBriefs.start();
+    const direct = { cwd, text: 'manual correction', requestId: 'manual-1' };
+    await post('/project-brief/session', direct);
+    await post('/project-brief/session', direct);
+    await projectBriefs.idle();
+    assert.equal(requests.length, 8);
+    assert.match(JSON.stringify(requests[7].input), /first/);
+    assert.match(JSON.stringify(requests[7].input.at(-1)), /manual correction/);
+    assert.match(JSON.stringify(requests[7].input.at(-1)), /updated on resume/);
+    const response = await fetch('http://127.0.0.1:' + endpoint.port + '/project-brief/session?' +
+      new URLSearchParams({ cwd, profileId: profile.id }));
+    const conversation = await response.json() as any;
+    assert.equal(conversation.messages.length, 1);
+    assert.equal(conversation.messages[0].text, direct.text);
+    assert.equal(conversation.text, 'corrected manually');
+    assert.ok(conversation.checkedAt);
+    assert.match((await projectBriefs.prepare(profile.id, 'next-chat', cwd))!.context, /corrected manually/);
   });

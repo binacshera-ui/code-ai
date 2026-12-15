@@ -1853,7 +1853,10 @@ router.get('/profiles', requireCodexAccess, async (_req, res) => {
     const mode = readRequestedMode((_req as any).query?.mode);
     const allProfiles = await getAvailableProfiles();
     const profiles = mode ? filterProfilesByMode(allProfiles, mode) : allProfiles;
-    res.json({ profiles, workFrame: true });
+    res.json({ workFrame: true, profiles: profiles.map(profile => {
+      const configured = findConfiguredProfile(profile.id);
+      return configured && supportsBrief(configured) ? { ...profile, projectBriefSession: true } : profile;
+    }) });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load Codex profiles' });
   }
@@ -3974,6 +3977,37 @@ router.post('/session-ux-mode', requireCodexAccess, async (req, res) => {
   }
 });
 
+// A direct conversation with the folder editor is independent of the opt-in
+// of any source chat. No generic chat execution, session transfer or hooks.
+async function briefFolder(profileId: unknown, cwd: unknown) {
+  const profile = typeof profileId === 'string' && findConfiguredProfile(profileId);
+  if (!profile || !supportsBrief(profile) || typeof cwd !== 'string' || !cwd.trim()) throw new Error('Invalid project');
+  const { resolvedPath } = await resolveCodexFolderPath(cwd, profile.id);
+  return { profileId: profile.id, cwd: resolvedPath };
+}
+
+router.get('/project-brief/session', requireCodexAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const { profileId, cwd } = await briefFolder(req.query.profileId, req.query.cwd);
+    res.json(projectBriefs.conversation(profileId, cwd));
+  } catch { res.status(400).json({ error: 'לא ניתן לפתוח את שיחת הבריף בתיקייה הזאת' }); }
+});
+
+router.post('/project-brief/session', requireCodexAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const { requestId, text } = req.body ?? {};
+    if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128 ||
+        typeof text !== 'string' || !text.trim() || text.length > 8000) {
+      res.status(400).json({ error: 'נדרשת הודעה של עד 8,000 תווים ומזהה שליחה' }); return;
+    }
+    const { profileId, cwd } = await briefFolder(req.body.profileId, req.body.cwd);
+    projectBriefs.direct(profileId, cwd, requestId, text.trim());
+    res.status(202).json(projectBriefs.conversation(profileId, cwd));
+  } catch { res.status(400).json({ error: 'לא ניתן לשלוח את העדכון למוח הפרויקט' }); }
+});
+
 router.get('/project-brief', requireCodexAccess, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
@@ -3987,8 +4021,8 @@ router.get('/project-brief', requireCodexAccess, async (req, res) => {
       res.status(409).json({ error: 'מצב בריף פרויקט כבוי בשיחה הזאת' }); return;
     }
     const { resolvedPath } = await resolveCodexFolderPath(req.query.cwd, profile.id);
-    const { text, updatedAt, status } = projectBriefs.read(profile.id, resolvedPath);
-    res.json({ text, updatedAt, status });
+    const { text, updatedAt, checkedAt, status } = projectBriefs.read(profile.id, resolvedPath);
+    res.json({ text, updatedAt, checkedAt, status });
   } catch { res.status(400).json({ error: 'לא ניתן לקרוא את בריף הפרויקט' }); }
 });
 

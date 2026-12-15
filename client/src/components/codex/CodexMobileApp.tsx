@@ -33,7 +33,7 @@ import { failureKindLabel, queueFailureKind, latestNativeTimelineFailure, type C
 import { FocusModeDialog } from './FocusModeDialog';
 import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
-import { ProjectBriefControl } from './ProjectBriefControl';
+import { ProjectBriefControl, ProjectBriefTopic } from './ProjectBriefControl';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -296,6 +296,7 @@ interface AuthStatus {
 }
 
 interface CodexProfile {
+  projectBriefSession?: boolean;
   id: string;
   label: string;
   provider: 'codex' | 'claude' | 'gemini';
@@ -8549,6 +8550,9 @@ function SidebarPanel({
 
                   {!collapsedFolders[group.key] && (
                     <div className="mr-3 space-y-3 border-r border-slate-100/80 pr-3">
+                    {selectedProfile?.projectBriefSession && group.cwd && !showArchived && !isSessionCopyMode && !isSessionWorkspaceMoveMode &&
+                      <ProjectBriefTopic key={JSON.stringify([serverId, profileId, group.cwd])} serverId={serverId}
+                        profileId={profileId} cwd={group.cwd} request={fetchJsonForServer} />}
                     {buildSessionTopicGroups(group.sessions).map((topicGroup) => {
                       const topicColors = topicGroup.topic ? getTopicColorPreset(topicGroup.topic.colorKey) : null;
                       const topicCollapseKey = `${group.key}:${topicGroup.key}`;
