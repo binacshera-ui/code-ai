@@ -28,7 +28,9 @@ test('installed Codex resumes one folder editor for background and direct change
       requests.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const item = { id: 'msg_1', type: 'message', phase: 'final_answer', role: 'assistant',
-        content: [{ type: 'output_text', text: requests.length === 8 ? 'corrected manually'
+        content: [{ type: 'output_text', text: requests.length>8 && JSON.stringify(requests.at(-1)).includes('ownerGuidance')
+          ? JSON.stringify({action:'continue',finding:'ממצא',evidence:'מקור',next:'המשך',question:''})
+          : requests.length === 8 ? 'corrected manually'
           : requests.length === 6 ? 'updated on resume' : requests.length % 2 === 0 ? 'brief fixture' : 'regular reply' }] };
       for (const event of [
         { type: 'response.created', response: { id: 'response_1' } },
@@ -154,4 +156,26 @@ test('installed Codex resumes one folder editor for background and direct change
     assert.equal(conversation.text, 'corrected manually');
     assert.ok(conversation.checkedAt);
     assert.match((await projectBriefs.prepare(profile.id, 'next-chat', cwd))!.context, /corrected manually/);
+    const pref = await post('/project-advice',{cwd,sessionKey:'review',settings:{representative:true,critic:true,guidance:'owner-test',revision:0}});
+    assert.equal(pref.settings.revision,1);
+    const review = await post('/messages',{cwd,queueKey:'review',clientRequestId:'review',prompt:'check-control',promptPreview:'check-control'});
+    const end = Date.now()+30000;
+    let seen:any;
+    do {
+      await new Promise(r=>setTimeout(r,125));
+      const state=await queue.getCodexQueueItem(review.item.id);
+      if(state?.sessionId){
+        const query=new URLSearchParams({cwd,profileId:profile.id,sessionKey:state.sessionId});
+        seen=await (await fetch('http://127.0.0.1:'+endpoint.port+'/project-advice?'+query)).json();
+      }
+    }while((!seen?.findings?.length||seen.running)&&Date.now()<end);
+    assert.deepEqual(new Set(seen?.findings?.map((v:any)=>v.role)),new Set(['representative','critic']));
+    assert.ok(seen.findings.every((v:any)=>v.delivery==='reviewed'));
+    const observers=requests.filter(item=>JSON.stringify(item).includes('ownerGuidance'));
+    assert.ok(observers.length>=2);
+    for(const observer of observers){
+      assert.doesNotMatch(JSON.stringify(observer.input),/private-selection|main-profile-only/);
+      assert.match(JSON.stringify(observer.input),/owner-test/);
+    }
+    await projectBriefs.idle();
   });

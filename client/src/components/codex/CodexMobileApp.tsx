@@ -34,6 +34,7 @@ import { FocusModeDialog } from './FocusModeDialog';
 import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
 import { ProjectBriefControl, ProjectBriefTopic } from './ProjectBriefControl';
+import { ProjectAdvice } from './ProjectAdvice';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -24144,6 +24145,9 @@ export function CodexMobileApp() {
           style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 0.25rem)' }}
         >
           <div className="px-4 pb-4">
+            {currentProfile?.projectBriefSession && currentQueueKey && activeComposerCwd && workModes.mode.projectBriefEnabled && <ProjectAdvice
+              key={JSON.stringify([serverId,profileId,currentQueueKey,activeComposerCwd])} compact decisions={openDecisionBoard}
+              profileId={profileId} serverId={serverId} sessionKey={currentQueueKey} cwd={activeComposerCwd} request={fetchJsonForServer} />}
             {conversationRetryNotice && <div className="mb-3"><ModelRetryNotice notice={conversationRetryNotice} /></div>}
             {currentProfile?.provider === 'codex' && <WorkModeStatus profileId={profileId} sessionKey={selectedSessionId || (currentSessionActiveQueueCount > 0 ? currentQueueKey : null)} mode={workModes.mode}
               activeTurn={currentSessionActiveQueueCount > 0} serverId={serverId} request={fetchJsonForServer} />}
@@ -25858,6 +25862,9 @@ export function CodexMobileApp() {
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
         workFrameControl={profileId && currentQueueKey ? <>
+          {currentProfile?.projectBriefSession && activeComposerCwd && <ProjectAdvice
+            key={JSON.stringify([serverId,profileId,currentQueueKey,activeComposerCwd])}
+            profileId={profileId} serverId={serverId} sessionKey={currentQueueKey} cwd={activeComposerCwd} request={fetchJsonForServer} />}
           {currentProfile?.provider === 'codex' && (!currentProfile.mode || currentProfile.mode === 'standard')
             && workModes.loaded && typeof workModes.mode.projectBriefEnabled === 'boolean' &&
             <ProjectBriefControl key={JSON.stringify([workModes.scope, activeComposerCwd, workModes.mode.projectBriefEnabled])}

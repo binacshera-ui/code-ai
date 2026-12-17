@@ -1,4 +1,5 @@
 import { getCodeAiRuntimeHealth } from './codexRuntimeHealth.mjs';
+import { adviceStatus, setAdvice, stopAdvice, updatedAdvice } from './projectAdviceRuntime.js';
 import { createHmac, timingSafeEqual, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
@@ -3986,6 +3987,24 @@ async function briefFolder(profileId: unknown, cwd: unknown) {
   return { profileId: profile.id, cwd: resolvedPath };
 }
 
+for (const method of ['get','post'] as const) {
+  router[method]('/project-advice', requireCodexAccess, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control','no-store');
+    try {
+      const input = method === 'get' ? req.query : req.body;
+      const scope = await briefFolder(input.profileId,input.cwd);
+      if(typeof input.sessionKey!=='string'||!input.sessionKey.trim()||input.sessionKey.length>512)throw Error('session');
+      const thread=await resolveCodexQueueSessionId(input.sessionKey)||input.sessionKey;
+      const paused=(await getSessionFocusMode(scope.profileId,thread)).projectBriefEnabled===false;
+      if(method==='post') setAdvice(scope,input.settings);
+      const state=adviceStatus(scope,thread);
+      res.json({...state,paused,findings:paused?[]:state.findings});
+    } catch(e) {
+      res.status((e as Error)?.message==='conflict'?409:400).json({error:'לא ניתן לעדכן את מצבי הליווי. יש לרענן ולנסות שוב.'});
+    }
+  });
+}
+
 router.get('/project-brief/session', requireCodexAccess, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
@@ -4022,7 +4041,7 @@ router.get('/project-brief', requireCodexAccess, async (req, res) => {
     }
     const { resolvedPath } = await resolveCodexFolderPath(req.query.cwd, profile.id);
     const { text, updatedAt, checkedAt, status } = projectBriefs.read(profile.id, resolvedPath);
-    res.json({ text, updatedAt, checkedAt, status });
+    res.json({ text, updatedAt, checkedAt, status, gap:projectBriefs.hasGap(profile.id,resolvedPath) });
   } catch { res.status(400).json({ error: 'לא ניתן לקרוא את בריף הפרויקט' }); }
 });
 
@@ -4065,7 +4084,9 @@ router.post('/session-focus-mode', requireCodexAccess, async (req, res) => {
       rationalEnabled: raw.rationalEnabled, decisionEnabled: raw.decisionEnabled, projectBriefEnabled: raw.projectBriefEnabled,
       planningMinutes: raw.planningMinutes, taskMinutes: raw.taskMinutes }, current);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ focusMode: await setSessionFocusMode(profileId, sessionKey, mode) });
+    const saved = await setSessionFocusMode(profileId, sessionKey, mode);
+    if (saved.projectBriefEnabled === false) stopAdvice(profileId,sessionKey);
+    res.json({ focusMode: saved });
   } catch (error: any) { res.status(400).json({ error: error.message || 'Failed to save focus mode' }); }
 });
 
@@ -5736,6 +5757,7 @@ const handleMessageCreate = async (req: Request, res: Response) => {
         contextText: message.promptText,
       });
       if (delivery) {
+        updatedAdvice(profileId,sessionId!,delivery.turnId,briefInput||'התקבלה הנחיה חדשה שאינה זמינה לביקורת. אין להסתמך על ההנחיה הישנה.');
         if (briefInput) await recordBriefLiveInput(delivery, briefInput).catch(() => {
           console.warn('[project-brief] Unable to record delivered change.');
         });

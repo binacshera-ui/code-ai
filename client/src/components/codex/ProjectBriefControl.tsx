@@ -4,7 +4,7 @@ import { BookOpen, ChevronDown, MessageCircle, X } from 'lucide-react';
 import type { WorkModeRequest } from './workModeTransport';
 
 type Preview = {
-  text: string; updatedAt: string | null; checkedAt?: string | null; status: string;
+  text: string; updatedAt: string | null; checkedAt?: string | null; status: string; gap?: boolean;
   messages?: Array<{ text: string; sentAt: string; status: string }>;
 };
 type Props = {
@@ -46,7 +46,8 @@ function BriefText({ preview, failed }: { preview: Preview | null; failed: boole
   return <>
     {busy(preview.status) && <p>הבריף מתעדכן ברקע…</p>}
     {preview.status === 'failed' && <p>העדכון האחרון לא הצליח. הבריף לא השתנה.</p>}
-    {preview.status === 'unchanged' && <p>ההודעה נבדקה ולא נדרש שינוי בבריף.</p>}
+    {preview.gap && <p role="alert" className="rounded-lg bg-amber-100 p-2 text-amber-950">עדכון קודם נכשל. ייתכן שחסרה הנחיה. אפשר לעדכן ישירות במוח הפרויקט.</p>}
+    {!preview.gap && preview.status === 'unchanged' && <p>ההודעה נבדקה ולא נדרש שינוי בבריף.</p>}
     {preview.checkedAt && <p>נבדק לאחרונה: {new Date(preview.checkedAt).toLocaleString('he-IL')}</p>}
     {preview.updatedAt && <p>שינוי אחרון: {new Date(preview.updatedAt).toLocaleString('he-IL')}</p>}
     <div className="mt-2 whitespace-pre-wrap break-words" dir="auto">{preview.text || 'עדיין אין מטרות או העדפות שמורות לפרויקט.'}</div>

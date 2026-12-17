@@ -70,6 +70,7 @@ export interface CodexAppServerRunOptions {
   onApprovalDenied?: (method: string) => void;
   /** Opt-in only: diagnose repeated owned tool failures, never infer from prose. */
   progressGuardEnabled?: boolean;
+  onAdvice?: (event: import('./projectAdvice.js').AdviceEvent) => void;
   /** Durable one-use claim BEFORE steering; survives reconnecting this adapter. */
   onProgressGuardClaim?: (warning: CodexProgressGuardClaim) => Promise<boolean>;
   onProgressGuardWarning?: (warning: CodexProgressGuardWarning) => Promise<void>;
@@ -497,6 +498,23 @@ export async function runCodexAppServerTurn(options: CodexAppServerRunOptions): 
     });
   }
 
+  function observeAdvice(item: unknown) {
+    if (!options.onAdvice || !turnId || !sessionId) return;
+    const expectedTurnId = turnId, thread = sessionId;
+    const live = () => !stopped && !aborting && !reconcilingSharedSubmission && ownTurnKnown &&
+      sessionId === thread && turnId === expectedTurnId && (!options.sharedTransport || deliveryPhase === 'running');
+    if (!live()) return;
+    try {
+      options.onAdvice({ thread, turn: expectedTurnId, item, steer: async text => {
+        if (!live()) return false;
+        const result = await request('turn/steer', { threadId: thread, expectedTurnId,
+          input: [{ type: 'text', text, text_elements: [] }] },
+          { nonFatal: true, timeoutMs: options.requestTimeoutMs ?? 15_000 });
+        return object(result) && result.turnId === expectedTurnId;
+      } });
+    } catch { console.warn('[project-advice] Skipped observation'); }
+  }
+
   function observeProgressGuard(params: Record<string, unknown>): void {
     if (!progressGuard || stopped || aborting || reconcilingSharedSubmission || !ownTurnKnown || !turnId
         || params.threadId !== sessionId || params.turnId !== turnId
@@ -774,6 +792,7 @@ export async function runCodexAppServerTurn(options: CodexAppServerRunOptions): 
         ownTurnKnown = true;
         void persistSubmission().catch(() => stop(new CodexAppServerDetachedError(submission())));
         finishSharedReconciliation(true);
+        observeAdvice(null);
       }
       if (!ownTurnKnown) {
         // Resume replays unresolved native requests before history reconciliation
@@ -853,6 +872,7 @@ export async function runCodexAppServerTurn(options: CodexAppServerRunOptions): 
       lastNativeProgressAt = Date.now();
       nativeProgressGeneration++;
     }
+    if (ownThread && params.turnId === turnId && frame.method === 'item/completed') observeAdvice(params.item);
     if (ownThread && frame.method === 'item/completed') observeProgressGuard(params);
     if (ownThread && frame.method === 'error' && params.turnId === turnId && params.willRetry === true) {
       const failure = codexNativeTurnFailure(params.error);
@@ -1110,6 +1130,7 @@ export async function runCodexAppServerTurn(options: CodexAppServerRunOptions): 
     }
     turnId = turnResult.turn.id;
     ownTurnKnown = true;
+    observeAdvice(null);
     return await completion;
   } catch (error) {
     const normalizedError = error instanceof Error ? error : new Error('Codex app-server failed');

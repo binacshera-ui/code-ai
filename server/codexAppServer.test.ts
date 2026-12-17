@@ -482,6 +482,29 @@ for (const mode of ['shared-failed-usage', 'shared-recover-failed-usage', 'share
   });
 }
 
+test('project advice reaches only the observed live turn and can never resume it', async t=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),'advice-transport-'));
+  const bridgePath=path.join(root,'adapter.cjs');
+  await writeFile(bridgePath,fixture('shared-progress-guard'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const registry=new CodexUserInputRegistry();
+  let delivery:Promise<boolean>|undefined,send:((s:string)=>Promise<boolean>)|undefined;
+  const run=runCodexAppServerTurn({...options('shared-progress-guard',registry),
+    sharedTransport:{bridgePath,socketPath:'/synthetic/not-installed'},
+    onAdvice(event){
+      if(send)return;
+      assert.equal(event.thread,'parent-thread');assert.equal(event.turn,'turn-one');
+      send=event.steer;delivery=send('advice');
+    }
+  });
+  await waitFor(()=>registry.list('codex-test','parent-thread').pendingCount===1);
+  assert.equal(await delivery,true);
+  const q=registry.list('codex-test','parent-thread').requests[0];
+  await registry.answer({profileId:'codex-test',sessionId:'parent-thread',requestId:q.id,answers:{choice:{answers:['Custom target']}}});
+  assert.equal((await run).lastMessage,'Done');
+  assert.equal(await send!('late'),false);
+});
+
 for (const mode of ['progress-guard', 'shared-progress-guard', 'progress-guard-rejected', 'progress-guard-timeout']) {
   test(`${mode} uses one durably claimed expected-turn steer and cannot abort healthy work`, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'code-ai-progress-guard-test-'));

@@ -161,6 +161,17 @@ export function createSessionDecisionBoardService(options: { storageRoot: string
       changed(record); await save(record); return clientBoard(record);
     });
   }
+  async function appendReviewQuestion(profile:string,key:string,id:string,title:string,description:string){
+    return serial(async()=>{
+      const record=await load(profile,key);
+      if(!record.board.enabled||record.pendingBatchId)return false;
+      if(record.board.items.some(item=>item.title===title && !item.submittedAt))return true;
+      if(record.board.items.length>=DECISION_BOARD_LIMITS.items)return false;
+      record.board.items.push({id:'advice-'+id,title:title.slice(0,180),description:description.slice(0,1600),
+        kind:'text',options:[],answer:null,answeredAt:null,submittedAt:null});
+      changed(record); await save(record);return true;
+    });
+  }
   async function ingestSessionDecisionBoardFromText(profile: string, key: string, value: string | null | undefined): Promise<DecisionBoard | null> {
     if (!value) return null;
     const definition = extractDecisionBoardDefinitionsFromText(value).at(-1);
@@ -171,10 +182,11 @@ export function createSessionDecisionBoardService(options: { storageRoot: string
       const current = new Map(record.board.items.map(item => [item.id, item]));
       const next = definition.items.map(item => {
         const previous = current.get(item.id);
+        if (previous?.id.startsWith('advice-')) return previous;
         // Human answers bind to the exact question/option semantics they saw.
         return previous?.answer ? previous : { ...item, answer: null, answeredAt: null, submittedAt: null };
       });
-      for (const previous of record.board.items) if (previous.answer && !next.some(item => item.id === previous.id)) next.push(previous);
+      for (const previous of record.board.items) if ((previous.answer || previous.id.startsWith('advice-')) && !next.some(item => item.id === previous.id)) next.push(previous);
       if (next.length > DECISION_BOARD_LIMITS.items) throw new DecisionBoardError('אין מקום לפריטים נוספים בלי לאבד היסטוריית תשובות.', 409);
       if (equal(next, record.board.items) && definition.title === record.board.title) return clientBoard(record);
       record.board.items = next; record.board.title = definition.title; changed(record); await save(record); return clientBoard(record);
@@ -263,10 +275,10 @@ export function createSessionDecisionBoardService(options: { storageRoot: string
     }
     return { ...await delivery, duplicate };
   }
-  return { getSessionDecisionBoard, setSessionDecisionBoard, ingestSessionDecisionBoardFromText,
+  return { appendReviewQuestion, getSessionDecisionBoard, setSessionDecisionBoard, ingestSessionDecisionBoardFromText,
     buildSessionDecisionBoardPromptAdditions, rebindSessionDecisionBoard, submitSessionDecisionBoard };
 }
 
 const defaultService = createSessionDecisionBoardService({ storageRoot: CODEX_APP_CONFIG.storageRoot });
-export const { getSessionDecisionBoard, setSessionDecisionBoard, ingestSessionDecisionBoardFromText,
+export const { appendReviewQuestion, getSessionDecisionBoard, setSessionDecisionBoard, ingestSessionDecisionBoardFromText,
   buildSessionDecisionBoardPromptAdditions, rebindSessionDecisionBoard, submitSessionDecisionBoard } = defaultService;

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { beginAgentRunPreparation, agentRunPreparation, cancelAgentRunPreparation, type AgentRunPreparation } from './agentRunPreparation.mjs';
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { createProjectBriefs, ensureBriefRule, supportsBrief } from './projectBriefAgent.js';
+import { startAdvice } from './projectAdviceRuntime.js';
 import type { BriefEdit, BriefScope } from './projectBrief.js';
 import { rebindSessionFocusMode } from './codexFocusMode.js';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
@@ -571,7 +572,7 @@ async function runAdmittedAgentPrompt(
       ? (await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 1 }).catch(() => null)))?.cwd || profile.workspaceCwd
       : profile.workspaceCwd
   );
-  const beforeDetail = sessionId
+  const beforeDetail: CodexSessionDetail | null = sessionId
     ? await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 80 }).catch(() => null))
     : null;
   const frameScope = options.workFrameScope ?? (sessionId ? { profileId: profile.id, sessionKey: sessionId } : null);
@@ -607,9 +608,19 @@ async function runAdmittedAgentPrompt(
     captureWholeRepo: options.actionRestriction?.enabled === true,
   }).catch(() => null);
   const capture = preparation ? await preparation.wait(captureOperation, discardSessionChangeCapture) : await captureOperation();
+  let advice: ReturnType<typeof startAdvice>;
+  if (brief && options.briefInput && !options.nativeSubmission && profile.id === brief.scope.profileId) {
+    try {
+      const previous = (beforeDetail?.timeline || []).filter(e => e.entryType==='message' && e.role==='user' &&
+        e.kind==='prompt' && e.text && !e.text.startsWith('[Code AI ·')).map(e=>e.text || '');
+      advice = startAdvice(brief.scope,sessionId || frameScope!.sessionKey,options.briefInput,previous,
+        brief.context,options.executionConfig?.model || null,acquireCodexDeploymentAdmission);
+    } catch { console.warn('[project-advice] Optional review unavailable'); }
+  }
   let startedSessionId = sessionId?.trim() || null;
   const providerRunOptions = {
     ...options,
+    onAdvice: advice?.observe,
     cwd: resolvedCwd,
     onSessionStarted: async (nextSessionId: string) => {
       startedSessionId = nextSessionId;
@@ -633,6 +644,8 @@ async function runAdmittedAgentPrompt(
     }
     if (startedSessionId !== result.sessionId) await rebindFrame(result.sessionId);
 
+    try { advice?.finish(result.sessionId,result.finalMessage || ''); }
+    catch { advice?.cancel(); }
     const afterDetail = await getAgentSessionDetail(result.sessionId, profile.id, { tail: 160 }).catch(() => null);
     const entryId = afterDetail ? resolveLatestAssistantEntryId(afterDetail, baselineEntryIds) : null;
     const changeRecord = await finalizeSessionChangeCapture(capture, {
@@ -695,6 +708,7 @@ async function runAdmittedAgentPrompt(
       ...(briefScope ? { brief: briefScope } : {}),
     };
   } catch (error) {
+    advice?.cancel();
     await discardSessionChangeCapture(capture);
     if (!options.finalNotification?.deferUntilQueueTerminal) {
       const notificationProfileId = options.finalNotification?.profileId?.trim()

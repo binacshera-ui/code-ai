@@ -5263,6 +5263,7 @@ export async function runCodexPrompt(
     nativeRunId?: string;
     onNativeSubmissionChanged?: (submission: CodexSharedSubmission) => Promise<void>;
     progressGuardEnabled?: boolean;
+    onAdvice?: import('./codexAppServer.js').CodexAppServerRunOptions['onAdvice'];
     onProgressGuardClaim?: import('./codexAppServer.js').CodexAppServerRunOptions['onProgressGuardClaim'];
     onProgressGuardWarning?: import('./codexAppServer.js').CodexAppServerRunOptions['onProgressGuardWarning'];
     modelRetry?: import('../shared/codexModelRetry.js').CodexModelRetry | null;
@@ -5471,6 +5472,7 @@ export async function runCodexPrompt(
       preparation?.check();
       const result = await runCodexAppServerTurn({
         progressGuardEnabled: options.progressGuardEnabled,
+        onAdvice: options.onAdvice,
         onProgressGuardClaim: options.onProgressGuardClaim,
         onProgressGuardWarning: options.onProgressGuardWarning,
         modelRetry: options.modelRetry,

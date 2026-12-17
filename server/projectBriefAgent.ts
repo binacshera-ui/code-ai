@@ -41,7 +41,7 @@ export function ensureBriefRule(home: string) {
 /** Reuse the profile's authorized inference route, never its plugins, MCP servers,
  * project instructions or hooks. User content is supplied only through stdin. */
 async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd: string, env: NodeJS.ProcessEnv,
-  identity: { uid?: number; gid?: number }, signal: AbortSignal) {
+  identity: { uid?: number; gid?: number }, signal: AbortSignal, role?: string) {
   const config = await fs.readFile(path.join(profile.codexHome, 'config.toml'), 'utf8')
     .catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
   const root = config.split(/^\s*\[/m, 1)[0];
@@ -80,21 +80,23 @@ async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd
   // written here; the changing brief and user messages stay on stdin.
   for (const [setting, name, contents] of [
     ['model_catalog_json', 'editor-model.json', JSON.stringify({ models: [isolated] })],
-    ['model_instructions_file', 'editor.md', briefEditorInstructions],
+    ['model_instructions_file', 'editor.md', role || briefEditorInstructions],
   ]) {
     const filename = path.join(cwd, name);
     await fs.writeFile(filename, contents, { flag: 'wx', mode: 0o600 });
     if (identity.uid !== undefined && identity.gid !== undefined) await fs.chown(filename, identity.uid, identity.gid);
     args.push('-c', setting + '=' + JSON.stringify(filename));
   }
-  if (entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'low')) {
+  if (role && entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'high')) {
+    args.push('-c', 'model_reasoning_effort="high"');
+  } else if (!role && entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'low')) {
     args.push('-c', 'model_reasoning_effort="low"');
   }
   return { args: [...args, '--model', entry.slug], editorModel: entry.slug };
 }
 
 export async function runBriefEditor(profile: CodexProfileConfig, model: string | null, prompt: string, signal: AbortSignal,
-  key: string, threadId: string | null) {
+  key: string, threadId: string | null, role?: string) {
   const identity = getProfileSpawnIdentity(profile);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-ai-brief-'));
   const cwd = path.join(root, 'workspace');
@@ -107,14 +109,14 @@ export async function runBriefEditor(profile: CodexProfileConfig, model: string 
     // shares a session index with normal chats, which could run tools.
     await fs.mkdir(home, { mode: 0o700 });
     await fs.mkdir(cwd, { mode: 0o700 });
-    const sessions = path.join(profile.codexHome, 'code-ai-brief-sessions', key);
+    const sessions = role ? path.join(root, 'temporary') : path.join(profile.codexHome, 'code-ai-brief-sessions', key);
     await fs.mkdir(sessions, { mode: 0o700, recursive: true });
     await fs.symlink(sessions, path.join(home, 'sessions'), 'junction');
     await fs.symlink(path.resolve(profile.codexHome, 'auth.json'), path.join(home, 'auth.json'));
     if (identity.uid !== undefined && identity.gid !== undefined) {
       for (const dir of [path.dirname(sessions), sessions, home, cwd, root]) await fs.lchown(dir, identity.uid, identity.gid);
     }
-    const { args, editorModel } = await editorArgs(profile, model, cwd, env, identity, signal);
+    const { args, editorModel } = await editorArgs(profile, model, cwd, env, identity, signal, role);
     if (threadId) args.push('resume', threadId);
     args.push('-');
     signal.throwIfAborted();
@@ -166,7 +168,7 @@ const editor: BriefEditor = async (job, current, signal) => {
   });
   try {
     await assertSubscriptionQuotaAllowed(profile, { model: job.model });
-    const data = JSON.stringify({ current: current.text, latestUserMessageAt: current.through,
+    const data = JSON.stringify({ ...(job.compress && { retry: 'הגרסה שהצעת ארוכה מדי ולא נשמרה. כתוב מחדש עד 1800 תווים. שמור את העדכון הנוכחי, כל עצירה, החלטות ומגבלות. אין להשיב NO_CHANGE.' }), current: current.text, latestUserMessageAt: current.through,
       source: job.manual ? 'direct' : 'conversation', messages: job.messages });
     return await runBriefEditor(profile, job.model, data,
       AbortSignal.any([signal, quota.signal, AbortSignal.timeout(120_000)]), projectKey(job.profileId, job.cwd), current.threadId);
