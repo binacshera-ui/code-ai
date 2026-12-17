@@ -69,6 +69,19 @@ function resolveOwnerIdentity(profile: ProviderRuntimeProfile): ProfileOwnerIden
     return null;
   }
 
+  // The shared native owner controls this home. A workspace UID is not
+  // evidence of its identity (e.g. an offline diagnostic run outside PM2).
+  // Fail closed before either a recursive repair or spawning as the wrong user.
+  if (profile.provider === 'codex' && process.getuid?.() === 0 &&
+      existsSync(path.join(profile.codexHome, 'code-ai-shared-owner'))) {
+    const home = statSync(profile.codexHome);
+    const owner = statSync(path.join(profile.codexHome, 'code-ai-shared-owner'));
+    if (home.uid !== owner.uid || candidates.some(candidate => candidate.uid !== 0 && candidate.uid !== owner.uid)) {
+      throw new Error('Shared Codex profile ownership conflict. Use the configured runtime identity.');
+    }
+    return { uid: owner.uid, gid: owner.gid, sourcePath: profile.codexHome };
+  }
+
   const firstNonRootOwner = candidates.find((candidate) => candidate.uid !== 0);
   if (firstNonRootOwner) {
     return firstNonRootOwner;
@@ -136,6 +149,10 @@ export function ensureProfileRuntimeOwnership(profile: ProviderRuntimeProfile): 
     return identity;
   }
 
+  if (profile.provider === 'codex' && existsSync(path.join(profile.codexHome, 'code-ai-shared-owner'))) {
+    return identity;
+  }
+
   const cacheKey = `${profile.id}:${identity.uid}:${identity.gid}`;
   const lastRepairAt = ownershipRepairCache.get(cacheKey) || 0;
   if (Date.now() - lastRepairAt < OWNERSHIP_REPAIR_TTL_MS) {
@@ -150,11 +167,11 @@ export function ensureProfileRuntimeOwnership(profile: ProviderRuntimeProfile): 
   return identity;
 }
 
-export function getProfileSpawnIdentity(profile: ProviderRuntimeProfile): {
+export function getProfileSpawnIdentity(profile: ProviderRuntimeProfile, options?: { repair?: boolean }): {
   uid?: number;
   gid?: number;
 } {
-  const identity = ensureProfileRuntimeOwnership(profile);
+  const identity = options?.repair === false ? resolveOwnerIdentity(profile) : ensureProfileRuntimeOwnership(profile);
   if (!identity) {
     return {};
   }

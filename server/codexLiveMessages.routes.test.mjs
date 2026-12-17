@@ -23,7 +23,7 @@ const globalKey = 'code-ai-live-message-routes-' + randomUUID();
 let scratch, listener, base, state;
 
 function reset() {
-  state.live = 'delivered';
+  state.live = 'delivered'; state.advice = [];
   state.appended = []; state.enqueued = []; state.lookups = [];
   state.contextReads = []; state.contextDeletes = [];
   state.records = new Map();
@@ -44,6 +44,11 @@ before(async () => {
     CLIENT_CRASH_LOG: path.join(scratch, 'synthetic-crashes.jsonl'),
     createServerStatusRouter: () => express.Router(),
     createWorkModeRouter: () => express.Router(),
+    createWorkFrameRouter: () => express.Router(),
+    supportsBrief: profile => profile.provider === 'codex',
+    composerText: prompt => prompt,
+    updatedAdvice: (profile,session,turn) => state.advice.push({profile,session,turn}),
+    recordBriefLiveInput: async () => {},
     createSessionDecisionBoardRouter: () => express.Router(),
     createIncidentDecisionCenterService: () => ({}),
     SessionReadReceiptStore: class {},
@@ -193,6 +198,7 @@ test('active delivery returns its native receipt without enqueueing, consuming c
     serviceTier: 'ultrafast', cwd: '/fixture/requested-directory', actionRestriction: { enabled: true } }));
   assert.equal(response.status, 200);
   const result = await response.json(); assert.equal(result.delivery.kind, 'active-turn');
+  assert.deepEqual(state.advice,[{profile:'fixture',session:'synthetic-session',turn:'fixture-active-turn'}]);
   assert.equal(result.delivery.clientRequestId, 'fixture-request'); assert.equal(result.item, undefined);
   assert.notEqual(result.delivery.id, result.delivery.clientRequestId, 'internal receipt ID is not the request correlation ID');
   assert.equal(state.enqueued.length, 0); assert.equal(state.contextReads.length, 0); assert.equal(state.contextDeletes.length, 0);
@@ -202,7 +208,7 @@ test('active delivery returns its native receipt without enqueueing, consuming c
 
 test('idle existing and new conversations retain the regular queue path', async () => {
   state.live = 'idle';
-  const idle = await post(body()); assert.equal(idle.status, 202);
+  const idle = await post(body()); assert.equal(idle.status, 202); assert.equal(state.advice.length,0);
   assert.equal((await idle.json()).item.status, 'queued');
   assert.equal(state.appended.length, 1); assert.equal(state.enqueued.length, 1);
   const fresh = await post(body({ sessionId: undefined, queueKey: 'draft:new-tab', clientRequestId: 'new-request' }));

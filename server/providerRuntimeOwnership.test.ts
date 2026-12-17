@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import { promises as fs } from 'node:fs';
+import { ensureProfileRuntimeOwnership, getProfileSpawnIdentity } from './providerRuntimeOwnership.js';
+test('diagnostics and reviewers cannot change the shared owner to the workspace user', {skip:process.getuid?.()!==0}, async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'profile-owner-'));
+  const home=path.join(base,'codex'), workspace=path.join(base,'unrelated');
+  const dir=path.join(home,'code-ai-shared-owner'),sock=path.join(dir,'owner.sock');
+  const prev=process.env.CODE_AI_PROFILE_RUNTIME_USER;
+  t.after(async()=>{ if(prev===undefined)delete process.env.CODE_AI_PROFILE_RUNTIME_USER;
+    else process.env.CODE_AI_PROFILE_RUNTIME_USER=prev;
+    await fs.rm(base,{recursive:true,force:true}); });
+  await fs.mkdir(dir,{recursive:true,mode:0o700});await fs.mkdir(workspace);
+  await fs.chown(workspace,65534,65534);await fs.writeFile(sock,'fixture');
+  const profile={id:'owner',provider:'codex' as const,label:'test',codexHome:home,workspaceCwd:workspace};
+  delete process.env.CODE_AI_PROFILE_RUNTIME_USER;
+  assert.throws(()=>ensureProfileRuntimeOwnership(profile),/ownership conflict/);
+  assert.throws(()=>getProfileSpawnIdentity(profile,{repair:false}),/ownership conflict/);
+  assert.equal((await fs.stat(sock)).uid,0);
+  process.env.CODE_AI_PROFILE_RUNTIME_USER='root';
+  assert.deepEqual(getProfileSpawnIdentity(profile,{repair:false}),{uid:0,gid:0});
+  assert.equal((await fs.stat(workspace)).uid,65534);
+  assert.equal((await fs.stat(sock)).uid,0);
+});

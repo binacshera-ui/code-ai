@@ -97,7 +97,8 @@ async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd
 
 export async function runBriefEditor(profile: CodexProfileConfig, model: string | null, prompt: string, signal: AbortSignal,
   key: string, threadId: string | null, role?: string) {
-  const identity = getProfileSpawnIdentity(profile);
+  // An isolated reviewer can own its temporary workspace, never repair the source profile.
+  const identity = getProfileSpawnIdentity(profile, { repair: false });
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-ai-brief-'));
   const cwd = path.join(root, 'workspace');
   const home = path.join(root, '.codex');
