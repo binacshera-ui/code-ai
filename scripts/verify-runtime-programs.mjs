@@ -8,12 +8,17 @@ import { execFileSync } from 'node:child_process';
 const root = await fs.realpath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
 const runtime = await import(pathToFileURL(path.join(root, 'dist/codexRuntimePrograms.mjs')));
 const proof = [];
+// A source-tree fallback works on the build host but not in an installed release.
+assert.equal(runtime.codexRuntimePrograms.workFrame, 'codexWorkFrameTool.mjs', 'Missing Work Frame tool registration');
+assert.ok((await fs.stat(path.join(root, 'dist/skills/code-ai-work-frame/SKILL.md'))).size > 0,
+  'Missing Work Frame skill');
 for (const name of Object.keys(runtime.codexRuntimePrograms)) {
   const program = runtime.resolveCodexRuntimeProgram(name, {
     moduleUrl: pathToFileURL(path.join(root, 'dist/app.mjs')),
   });
   assert.ok(program.startsWith(root + path.sep), 'Runtime program escaped candidate: ' + name);
   const row = { name, relative: path.relative(root, program) };
+  if (name === 'workFrame') assert.equal(program, path.join(root, 'dist/codexWorkFrameTool.mjs'));
   if (name === 'browser_mode') {
     const catalog = JSON.parse(execFileSync('/usr/bin/python3', [program, '--describe-tools'], {
       encoding: 'utf8', timeout: 15000, env: { PATH: '/usr/bin:/bin', PYTHONDONTWRITEBYTECODE: '1' },

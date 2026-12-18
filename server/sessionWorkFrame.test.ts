@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import express from 'express';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-ai-frame-fixture-'));
+test.after(() => fs.rm(root, { recursive: true, force: true }));
 const source = process.cwd();
 const home = path.join(root, 'profile');
 await fs.mkdir(home, { mode: 0o700 });
