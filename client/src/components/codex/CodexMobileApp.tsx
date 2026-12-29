@@ -35,7 +35,6 @@ import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
 import { ProjectBriefControl, ProjectBriefTopic } from './ProjectBriefControl';
 import { ProjectAdvice } from './ProjectAdvice';
-import { ComposerInput, useSuggestionPreference } from './ComposerInput';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -300,7 +299,6 @@ interface AuthStatus {
 
 interface CodexProfile {
   projectBriefSession?: boolean;
-  composerSuggestions?: boolean;
   liveInput?: ComposerLiveInputCapability;
   id: string;
   label: string;
@@ -15716,7 +15714,6 @@ export function CodexMobileApp() {
   const [selectedSession, setSelectedSession] = useState<CodexSessionDetail | null>(null);
   const [search, setSearch] = useState('');
   const [prompt, setPrompt] = useState('');
-  const suggestions = useSuggestionPreference();
   const [workbenchSelections, setWorkbenchSelections] = useState<WorkbenchElementSelection[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [composerDeliveryNotice, setComposerDeliveryNotice] = useState<{ scope: string; epoch: number } | null>(null);
@@ -22956,17 +22953,6 @@ export function CodexMobileApp() {
     'from-indigo-400 via-violet-300 to-sky-300',
   ][thinkingPulseIndex % 3];
   const isCurrentConversationRunning = currentSessionActiveQueueCount > 0;
-  const lastMessage = useMemo(() => {
-    const entries = selectedSession?.timeline || [];
-    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'message') return entries[i];
-  }, [selectedSession?.timeline]);
-  const suggestionItemId = suggestions.enabled && currentProfile?.composerSuggestions && isDocumentVisible
-    && !isSending && !isUploading && !scheduledFor && !isScheduleOpen && !draftAttachments.length && !workbenchSelections.length
-    && !isCurrentConversationRunning && selectedSession?.id === selectedSessionId && !isSidebarOpen
-    && lastMessage?.role === 'assistant' && lastMessage.kind === 'final'
-    && latestConversationQueueItem?.status === 'completed' && latestConversationQueueItem.sessionId === selectedSessionId
-    && Date.parse(lastMessage.timestamp) >= Date.parse(latestConversationQueueItem.startedAt || latestConversationQueueItem.createdAt)
-    ? latestConversationQueueItem.id : null;
   const transferTargetProfiles = useMemo(
     () => resolveTransferTargetProfiles(visibleProfiles, currentProfile),
     [currentProfile, visibleProfiles]
@@ -25256,10 +25242,26 @@ export function CodexMobileApp() {
                   </button>
                 </div>
 
-                <ComposerInput inputRef={composerTextareaRef} serverId={serverId} profileId={profileId}
-                  sessionId={selectedSessionId} itemId={suggestionItemId} request={fetchJsonForServer}
-                  prompt={prompt} setPrompt={setPrompt} mobile={isMobileEnterBehavior}
-                  onSend={() => void enqueueCurrentPrompt()} onPaste={event => void handleComposerPaste(event)} />
+                <Textarea
+                  ref={composerTextareaRef}
+                  dir="rtl"
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  onPaste={(event) => { void handleComposerPaste(event); }}
+                  placeholder="הודעה חדשה, בקשה או תזמון..."
+                  className="max-h-32 flex-1 resize-none border-0 bg-transparent px-2 py-3 text-right text-[15px] text-slate-800 shadow-none placeholder:text-slate-300 focus-visible:ring-0"
+                  rows={1}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      if (isMobileEnterBehavior) {
+                        return;
+                      }
+
+                      event.preventDefault();
+                      void enqueueCurrentPrompt();
+                    }
+                  }}
+                />
 
                 <div className="relative ml-1 flex shrink-0 flex-col items-center justify-end gap-1 self-stretch">
                   <div className="flex items-center">
@@ -25884,14 +25886,6 @@ export function CodexMobileApp() {
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
         workFrameControl={profileId && currentQueueKey ? <>
-          {currentProfile?.composerSuggestions && <button type="button" role="switch" aria-checked={suggestions.enabled}
-            className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-right"
-            onClick={suggestions.toggle}>
-            <span className="flex-1 text-sm font-bold text-slate-800">הצעה לשאלה הבאה
-              <span className="mt-1 block text-xs font-normal text-slate-500">קריאת מודל נוספת אחרי תשובה. ההעדפה נשמרת בדפדפן הזה.</span>
-            </span>
-            <span className="text-xs font-bold text-sky-700">{suggestions.enabled ? 'פעיל' : 'כבוי'}</span>
-          </button>}
           {currentProfile?.projectBriefSession && activeComposerCwd && <ProjectAdvice
             key={JSON.stringify([serverId,profileId,currentQueueKey,activeComposerCwd])}
             profileId={profileId} serverId={serverId} sessionKey={currentQueueKey} cwd={activeComposerCwd} request={fetchJsonForServer} />}

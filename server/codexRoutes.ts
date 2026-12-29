@@ -48,7 +48,6 @@ import {
   updateAgentPermissionMode,
   updateAgentResponseSpeed,
   projectBriefs,
-  suggestNextQuestion,
 } from './agentService.js';
 import { CLIENT_CRASH_LOG } from './codexCrashLogs.js';
 import {
@@ -1857,28 +1856,10 @@ router.get('/profiles', requireCodexAccess, async (_req, res) => {
     const profiles = mode ? filterProfilesByMode(allProfiles, mode) : allProfiles;
     res.json({ workFrame: true, profiles: profiles.map(profile => {
       const configured = findConfiguredProfile(profile.id);
-      return configured && supportsBrief(configured) ? {
-        ...profile, projectBriefSession: true, composerSuggestions: true, liveInput: codexLiveInputCapability(profile.id),
-      } : profile;
+      return configured && supportsBrief(configured) ? { ...profile, projectBriefSession: true, liveInput: codexLiveInputCapability(profile.id) } : profile;
     }) });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load Codex profiles' });
-  }
-});
-
-router.post('/composer-suggestion', requireCodexAccess, async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  const { profileId, sessionId, itemId } = req.body || {};
-  const profile = findConfiguredProfile(profileId);
-  if (!profile || typeof sessionId !== 'string' || typeof itemId !== 'string') {
-    res.status(400).json({ error: 'Missing conversation or completion' });
-    return;
-  }
-  try {
-    const item = await getCodexQueueItem(itemId);
-    res.json({ suggestion: await suggestNextQuestion(profile, sessionId, item) });
-  } catch {
-    res.json({ suggestion: null });
   }
 });
 

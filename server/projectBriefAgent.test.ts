@@ -28,9 +28,7 @@ test('installed Codex resumes one folder editor for background and direct change
       requests.push(JSON.parse(Buffer.concat(chunks).toString()));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const item = { id: 'msg_1', type: 'message', phase: 'final_answer', role: 'assistant',
-        content: [{ type: 'output_text', text: JSON.stringify(requests.at(-1)).includes('הצע שאלה אחת')
-          ? 'איך נבדוק את התוצאה?'
-          : requests.length>8 && JSON.stringify(requests.at(-1)).includes('ownerGuidance')
+        content: [{ type: 'output_text', text: requests.length>8 && JSON.stringify(requests.at(-1)).includes('ownerGuidance')
           ? JSON.stringify({action:'continue',finding:'ממצא',evidence:'מקור',next:'המשך',question:''})
           : requests.length === 8 ? 'corrected manually'
           : requests.length === 6 ? 'updated on resume' : requests.length % 2 === 0 ? 'brief fixture' : 'regular reply' }] };
@@ -180,16 +178,4 @@ test('installed Codex resumes one folder editor for background and direct change
       assert.match(JSON.stringify(observer.input),/owner-test/);
     }
     await projectBriefs.idle();
-    const finished = await queue.getCodexQueueItem(review.item.id);
-    assert.equal(finished?.status, 'completed');
-    const payload = { sessionId: finished!.sessionId, itemId: finished!.id };
-    const previousCount = requests.length;
-    const suggest = () => post('/composer-suggestion', payload);
-    assert.deepEqual(await post('/composer-suggestion', { ...payload, sessionId: 'other' }), { suggestion: null });
-    const responses = await Promise.all([suggest(), suggest()]);
-    for (const response of responses) assert.equal(response.suggestion, 'איך נבדוק את התוצאה?');
-    assert.equal(requests.length, previousCount + 1);
-    assert.equal(requests.at(-1).reasoning.effort, 'low');
-    assert.match(JSON.stringify(requests.at(-1).input), /check-control/);
-    assert.doesNotMatch(JSON.stringify(requests.at(-1).input), /owner-test|main-profile-only|private-selection/);
   });
