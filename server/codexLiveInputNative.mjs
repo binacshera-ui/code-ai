@@ -26,7 +26,9 @@ export async function connectCodexLiveInput({ codexHome, expectedUid = process.g
     maxPayload: NATIVE_FRAME_BYTES, perMessageDeflate: false, handshakeTimeout: 5000,
   });
   const pending = new Map(); let closed = false;
+  let prediction = null;
   const fail = () => {
+    prediction?.reject(new CodexLiveInputNativeError());
     for (const request of pending.values()) { clearTimeout(request.timer); request.reject(new CodexLiveInputNativeError()); }
     pending.clear();
   };
@@ -35,7 +37,13 @@ export async function connectCodexLiveInput({ codexHome, expectedUid = process.g
     if (binary || bytes.length > NATIVE_FRAME_BYTES) { ws.terminate(); return; }
     let frame; try { frame = JSON.parse(bytes.toString()); } catch { ws.terminate(); return; }
     // Do not answer or adopt server requests belonging to the original run.
-    if (frame.method) return;
+    if (frame.method) {
+      if (prediction && frame.method === 'thread/prediction/updated' && !Object.hasOwn(frame, 'id')
+          && frame.params?.threadId === prediction.threadId && frame.params.sourceTurnId === prediction.sourceTurnId) {
+        prediction.resolve(frame.params.result);
+      }
+      return;
+    }
     const request = pending.get(frame.id); if (!request) return;
     pending.delete(frame.id); clearTimeout(request.timer);
     if (frame.error) request.reject(new CodexLiveInputNativeError({
@@ -44,13 +52,13 @@ export async function connectCodexLiveInput({ codexHome, expectedUid = process.g
     }));
     else request.resolve(frame.result);
   });
-  const rpc = (method, params) => new Promise((resolve, reject) => {
+  const send = (method, params, predicting = false) => new Promise((resolve, reject) => {
     if (closed || ws.readyState !== WebSocket.OPEN || pending.size >= 16 || ws.bufferedAmount > NATIVE_BUFFER_BYTES) {
       reject(new CodexLiveInputNativeError()); return;
     }
-    // This connection can inspect delivery and append only a CAS-guarded live
-    // message; it cannot start/queue/cancel turns or change any thread settings.
-    if (!['initialize', 'thread/read', 'thread/turns/list', 'thread/items/list', 'turn/steer'].includes(method)) {
+    // Prediction is private to predict(): no arbitrary prompt, model or tools.
+    if (!(predicting && method === 'thread/prediction/request')
+        && !['initialize', 'thread/read', 'thread/turns/list', 'thread/items/list', 'turn/steer'].includes(method)) {
       reject(new CodexLiveInputNativeError({ code: 'NATIVE_METHOD_NOT_ALLOWED' })); return;
     }
     if (method === 'turn/steer' && (typeof params?.threadId !== 'string' || !params.threadId
@@ -68,6 +76,24 @@ export async function connectCodexLiveInput({ codexHome, expectedUid = process.g
       clearTimeout(request.timer); pending.delete(id); reject(new CodexLiveInputNativeError());
     });
   });
+  const rpc = (method, params) => send(method, params);
+  const predict = async (threadId, sourceTurnId) => {
+    if (prediction || ![threadId, sourceTurnId].every(id => typeof id === 'string' && /^[\w:.-]{1,160}$/.test(id))) {
+      throw new CodexLiveInputNativeError({ code: 'NATIVE_PREDICTION_INVALID' });
+    }
+    // The empty response is just an ACK. Register before sending: the result
+    // notification may precede the ACK, but neither alone is sufficient.
+    let timer;
+    const updated = new Promise((resolve, reject) => {
+      prediction = { threadId, sourceTurnId, resolve, reject };
+      timer = setTimeout(() => reject(new CodexLiveInputNativeError({ code: 'NATIVE_PREDICTION_TIMEOUT' })), requestTimeoutMs);
+    });
+    try {
+      const [ack, result] = await Promise.all([send('thread/prediction/request', { threadId, sourceTurnId }, true), updated]);
+      if (!ack || typeof ack !== 'object' || Array.isArray(ack)) throw new CodexLiveInputNativeError();
+      return result;
+    } finally { clearTimeout(timer); prediction = null; }
+  };
   const close = () => { if (!closed) { closed = true; ws.terminate(); fail(); } };
   try {
     await new Promise((resolve, reject) => {
@@ -87,6 +113,6 @@ export async function connectCodexLiveInput({ codexHome, expectedUid = process.g
       throw new CodexLiveInputNativeError({ code: 'NATIVE_CAPABILITY_UNAVAILABLE' });
     }
     ws.send(JSON.stringify({ method: 'initialized', params: {} }));
-    return { rpc, close };
+    return { rpc, predict, close };
   } catch (error) { close(); throw error instanceof CodexLiveInputNativeError ? error : new CodexLiveInputNativeError(); }
 }

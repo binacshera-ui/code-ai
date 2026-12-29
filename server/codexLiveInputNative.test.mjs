@@ -20,7 +20,7 @@ async function frontend(t, options = {}) {
         codeAiSharedOwner: { version: 1, turnSettings: true, historyReads: 'canonical-v1' }, ...options.initialize };
       ws.send(JSON.stringify({ id: frame.id, result })); return;
     }
-    const response = options.reply?.(frame);
+    const response = options.reply?.(frame, value => ws.send(JSON.stringify(value)));
     if (response === false) return;
     ws.send(JSON.stringify({ id: frame.id, ...(response || { result: { ok: true } }) }));
   }));
@@ -34,7 +34,8 @@ test('connects only the validated product frontend and exposes reads/CAS steer, 
   t.after(() => connection.close());
   await connection.rpc('thread/read', { threadId: 'thread-one', includeTurns: false });
   await connection.rpc('turn/steer', { threadId: 'thread-one', expectedTurnId: 'turn-one', input: [{ type: 'text', text: 'neutral message' }] });
-  for (const method of ['turn/start', 'turn/interrupt', 'thread/queue/add', 'thread/settings/update', 'thread/resume']) {
+  for (const method of ['turn/start', 'turn/interrupt', 'thread/queue/add', 'thread/settings/update', 'thread/resume',
+    'thread/sample', 'thread/fork', 'thread/prediction/request']) {
     await assert.rejects(connection.rpc(method, {}), error => error.code === 'NATIVE_METHOD_NOT_ALLOWED');
   }
   await assert.rejects(connection.rpc('turn/steer', { threadId: 'thread-one', input: [{type:'text',text:'neutral'}] }), error => error.code === 'NATIVE_CAS_REQUIRED');
@@ -66,6 +67,34 @@ test('native rejection and ACK timeout are sanitized and never retried', async t
   });
   await assert.rejects(connection.rpc('thread/read', { threadId: 'thread-one' }), error => error.code === 'NATIVE_ACK_TIMEOUT');
   assert.equal(f.calls.filter(f => f.method === 'turn/steer').length, 1);
+});
+
+test('predictions require both ACK and a notification for the owned thread and source turn, in either order', async t => {
+  const f = await frontend(t, { reply(frame, send) {
+    assert.equal(frame.method, 'thread/prediction/request');
+    const { threadId, sourceTurnId } = frame.params;
+    assert.deepEqual(frame.params, { threadId: 'native-thread', sourceTurnId });
+    const event = { method: 'thread/prediction/updated', params: {
+      threadId, sourceTurnId, result: { type: 'completed', text: 'foreign' },
+    } };
+    send({ ...event, id: 'server-request' });
+    send({ ...event, params: { ...event.params, threadId: 'other' } });
+    send({ ...event, params: { ...event.params, sourceTurnId: 'other' } });
+    if (sourceTurnId === 'late') send({ id: frame.id, result: {} });
+    if (sourceTurnId !== 'missing') send({ ...event, params: {
+      ...event.params, result: { type: 'completed', text: sourceTurnId },
+    } });
+    if (sourceTurnId === 'rejected') return { error: { code: -32601, message: 'private' } };
+    return sourceTurnId === 'late' ? false : { result: {} };
+  } });
+  const connection = await connectCodexLiveInput({ codexHome: f.home, requestTimeoutMs: 250 });
+  t.after(() => connection.close());
+  for (const turn of ['early', 'late']) {
+    assert.deepEqual(await connection.predict('native-thread', turn), { type: 'completed', text: turn });
+  }
+  await assert.rejects(connection.predict('native-thread', 'rejected'), { code: -32601 });
+  await assert.rejects(connection.predict('native-thread', 'missing'), { code: 'NATIVE_PREDICTION_TIMEOUT' });
+  await assert.rejects(connection.predict('native-thread', ''), { code: 'NATIVE_PREDICTION_INVALID' });
 });
 
 test('missing or public product socket directory does not fall back to a backend socket', async t => {

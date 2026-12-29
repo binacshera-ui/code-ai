@@ -1,4 +1,5 @@
 import { agentRunPreparation } from './agentRunPreparation.mjs';
+import { composerPredictions } from './codexComposerPredictions.js';
 import { resolveCodexExecutionSelection } from './codexExecutionSelection.js';
 import { withoutBriefContext } from './projectBrief.js';
 import { getCodexApiModel, isCodexApiModel } from '../shared/codexApiModels.mjs';
@@ -5473,6 +5474,7 @@ export async function runCodexPrompt(
       }
       preparation?.check();
       const result = await runCodexAppServerTurn({
+        onPrediction: (thread, turn, result) => composerPredictions.observe(profile.id, thread, turn, result),
         progressGuardEnabled: options.progressGuardEnabled,
         onAdvice: options.onAdvice,
         onProgressGuardClaim: options.onProgressGuardClaim,

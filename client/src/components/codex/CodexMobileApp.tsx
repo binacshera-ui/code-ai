@@ -35,6 +35,7 @@ import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
 import { ProjectBriefControl, ProjectBriefTopic } from './ProjectBriefControl';
 import { ProjectAdvice } from './ProjectAdvice';
+import { useComposerPrediction } from './useComposerPrediction';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -299,6 +300,7 @@ interface AuthStatus {
 
 interface CodexProfile {
   projectBriefSession?: boolean;
+  composerPredictions?: 'native-v1';
   liveInput?: ComposerLiveInputCapability;
   id: string;
   label: string;
@@ -22953,6 +22955,17 @@ export function CodexMobileApp() {
     'from-indigo-400 via-violet-300 to-sky-300',
   ][thinkingPulseIndex % 3];
   const isCurrentConversationRunning = currentSessionActiveQueueCount > 0;
+  const prediction = useComposerPrediction({
+    serverId, profileId, sessionId: selectedSessionId,
+    supported: currentProfile?.composerPredictions === 'native-v1' && currentProfile.provider === 'codex',
+    item: latestConversationQueueItem, timeline: selectedSession?.id === selectedSessionId ? selectedSession.timeline : undefined,
+    active: Boolean(authStatus?.authenticated && authStatus.deviceUnlocked !== false)
+      && !shouldPausePolling && !isCurrentConversationRunning && !isSending && !isUploading
+      && !isScheduleOpen && !scheduledFor && scheduleType === 'once' && !draftAttachments.length
+      && !workbenchSelections.length && !conversationFailure && !latestAbortedTimelineEntryId,
+    mobile: isMobileEnterBehavior, draft: prompt, setDraft: setPrompt,
+    input: composerTextareaRef, request: fetchJsonForServer,
+  });
   const transferTargetProfiles = useMemo(
     () => resolveTransferTargetProfiles(visibleProfiles, currentProfile),
     [currentProfile, visibleProfiles]
@@ -25246,12 +25259,18 @@ export function CodexMobileApp() {
                   ref={composerTextareaRef}
                   dir="rtl"
                   value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
+                  aria-label="כתיבת הודעה"
+                  aria-describedby={prediction.text ? 'composer-prediction-hint' : undefined}
+                  onCompositionStart={() => prediction.setComposing(true)}
+                  onCompositionEnd={() => prediction.setComposing(false)}
+                  onChange={(event) => prediction.change(event.target.value, event.nativeEvent as InputEvent)}
                   onPaste={(event) => { void handleComposerPaste(event); }}
-                  placeholder="הודעה חדשה, בקשה או תזמון..."
-                  className="max-h-32 flex-1 resize-none border-0 bg-transparent px-2 py-3 text-right text-[15px] text-slate-800 shadow-none placeholder:text-slate-300 focus-visible:ring-0"
-                  rows={1}
+                  placeholder={prediction.text || 'הודעה חדשה, בקשה או תזמון...'}
+                  className={cn("max-h-32 flex-1 resize-none border-0 bg-transparent px-2 py-3 text-right text-[15px] text-slate-800 shadow-none focus-visible:ring-0",
+                    prediction.text ? 'placeholder:text-slate-500' : 'placeholder:text-slate-300')}
+                  rows={prediction.text ? 4 : 1}
                   onKeyDown={(event) => {
+                    if (prediction.keyDown(event)) return;
                     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                       if (isMobileEnterBehavior) {
                         return;
@@ -25426,13 +25445,22 @@ export function CodexMobileApp() {
             </div>
 
             <div dir="rtl" className="mt-3 flex items-center justify-between gap-3 px-1 text-xs text-slate-400">
-              <span>
+              {prediction.text ? (
+                <div id="composer-prediction-hint" className="flex items-center gap-3">
+                  <span className="sr-only" role="status">הצעת Codex: {prediction.text}</span>
+                  <button type="button" onClick={prediction.accept} title={prediction.text}
+                    className="py-1 font-medium text-indigo-600 hover:underline">
+                    קבלת ההצעה לעריכה · <kbd dir="auto">{isMobileEnterBehavior ? 'רווח' : 'Tab'}</kbd>
+                  </button>
+                  <button type="button" className="py-1 text-slate-500 hover:underline" onClick={prediction.dismiss}>דילוג</button>
+                </div>
+              ) : <span>
                 {selectedSessionId
                   ? 'הודעות חדשות נשלחות לשיחה הפתוחה; הודעות מתוזמנות נשלחות במועד שבחרת.'
                   : activeComposerCwd
                     ? `שיחה חדשה תתחיל מתוך ${getPathBaseName(activeComposerCwd)} בשרת.`
                     : 'גם בלי שיחה פתוחה, השרת ייצור session חדש וימשיך לבד.'}
-              </span>
+              </span>}
               {(activeQueueCount > 0 || currentProfile) && (
                 <span className="shrink-0">
                   {activeQueueCount > 0 ? `${activeQueueCount} משימות פעילות` : currentProfile?.label}
@@ -25886,6 +25914,16 @@ export function CodexMobileApp() {
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
         workFrameControl={profileId && currentQueueKey ? <>
+          {currentProfile?.composerPredictions === 'native-v1' && (
+            <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200 p-3 text-right text-sm">
+              <input type="checkbox" className="h-4 w-4 accent-indigo-600" checked={prediction.enabled} onChange={prediction.toggle} />
+              <span>הצעות המשך של Codex
+                <span className="block text-xs text-slate-500">{prediction.unsupported
+                  ? 'גרסת Codex בשרת אינה תומכת כרגע בבקשת הצעות.'
+                  : 'בפרופיל הזה בדפדפן זה, כשזמין. קבלת הצעה ממלאת טיוטה בלבד.'}</span>
+              </span>
+            </label>
+          )}
           {currentProfile?.projectBriefSession && activeComposerCwd && <ProjectAdvice
             key={JSON.stringify([serverId,profileId,currentQueueKey,activeComposerCwd])}
             profileId={profileId} serverId={serverId} sessionKey={currentQueueKey} cwd={activeComposerCwd} request={fetchJsonForServer} />}

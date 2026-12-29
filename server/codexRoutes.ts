@@ -22,6 +22,7 @@ import {
   buildPromptWithAttachments,
 } from './codexService.js';
 import { appendCodexLiveMessage, codexLiveInputCapability } from './codexLiveMessages.js';
+import { composerPredictions } from './codexComposerPredictions.js';
 import { composerText } from './projectBrief.js';
 import { supportsBrief } from './projectBriefAgent.js';
 import { withCodexMessageAdmission, shouldAppendLiveMessage } from './codexMessageAdmission.mjs';
@@ -57,6 +58,7 @@ import {
   enqueueCodexQueueItem,
   getCodexQueueItem,
   getCodexQueueItemSession,
+  readPredictionSource,
   findCodexQueueRequest,
   recordBriefLiveInput,
   listCodexQueueItems,
@@ -1856,11 +1858,40 @@ router.get('/profiles', requireCodexAccess, async (_req, res) => {
     const profiles = mode ? filterProfilesByMode(allProfiles, mode) : allProfiles;
     res.json({ workFrame: true, profiles: profiles.map(profile => {
       const configured = findConfiguredProfile(profile.id);
-      return configured && supportsBrief(configured) ? { ...profile, projectBriefSession: true, liveInput: codexLiveInputCapability(profile.id) } : profile;
+      if (!configured || !supportsBrief(configured)) return profile;
+      const liveInput = codexLiveInputCapability(profile.id);
+      // This advertises the bridge, not eligibility or support in the installed native runtime.
+      return { ...profile, projectBriefSession: true, liveInput,
+        ...(liveInput.supported ? { composerPredictions: 'native-v1' } : {}) };
     }) });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load Codex profiles' });
   }
+});
+
+router.post('/composer/prediction', requireCodexAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { profileId, sessionId, itemId } = req.body ?? {};
+  if (![profileId, sessionId, itemId].every(value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value))
+      || Object.keys(req.body).length !== 3) {
+    res.status(400).json({ error: 'Invalid prediction reference' }); return;
+  }
+  try {
+    const profile = findConfiguredProfile(profileId);
+    if (!profile || profile.provider !== 'codex' || profile.internalOnly || (profile.mode && profile.mode !== 'standard')
+        || !codexLiveInputCapability(profileId).supported) {
+      res.json({ state: 'unavailable' }); return;
+    }
+    const source = await readPredictionSource(profileId, sessionId, itemId);
+    if (!source) { res.json({ state: 'unavailable' }); return; }
+    const result = await composerPredictions.read({ profileId, codexHome: profile.codexHome, threadId: sessionId, ...source });
+    if (result.state === 'ready') {
+      const current = await readPredictionSource(profileId, sessionId, itemId);
+      if (current?.sourceTurnId !== source.sourceTurnId) { res.json({ state: 'unavailable' }); return; }
+      res.json({ ...result, sourceTurnId: source.sourceTurnId }); return;
+    }
+    res.json(result);
+  } catch { res.json({ state: 'unavailable' }); }
 });
 
 router.get('/models', requireCodexAccess, async (req, res) => {

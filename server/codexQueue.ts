@@ -486,6 +486,21 @@ export async function findCodexQueueActiveTurnId(profileId: string, sessionId: s
   return turnId;
 }
 
+/** Predictions must not refresh schedules, start work or return conversation text. */
+export async function readPredictionSource(profileId: string, sessionId: string, itemId: string) {
+  await ensureStateLoaded();
+  const item = state.items.find(entry => entry.id === itemId && entry.profileId === profileId && entry.sessionId === sessionId);
+  if (!item || item.status !== 'completed' || !item.completedAt || item.scheduleMode !== 'once'
+      || Date.parse(item.scheduledAt) > Date.parse(item.createdAt) || item.workModeRunId || item.agentLinkKind
+      || item.stopDecisionForItemId || item.continuationOfItemId || item.agentId || item.agentSessionId) return null;
+  const completedAt = item.completedAt;
+  if (state.items.some(entry => entry !== item && entry.profileId === profileId && entry.sessionId === sessionId
+      && (['running', 'cancelling', 'queued'].includes(entry.status) || (entry.completedAt && entry.completedAt > completedAt)))) return null;
+  const submission = normalizeNativeSubmission(item.nativeSubmission, item.nativeRunId || item.id);
+  if (submission?.deliveryPhase !== 'completed' || !submission.turnId) return null;
+  return { sourceTurnId: submission.turnId, completedAt };
+}
+
 /** Read-only ownership test used by the existing notification outbox. */
 export async function ownsCodexQueueNativeFailure(failure: import('./codexNativeFailureObserver.js').NativeFailureObservation): Promise<boolean> {
   await ensureStateLoaded();

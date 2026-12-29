@@ -124,6 +124,11 @@ function fixture(mode: string): string {
           send({method:'turn/completed',params:{threadId:'parent-thread',turn:{id:'desktop-turn',status:'completed'}}});
           send({method:'turn/started',params:{threadId:'parent-thread',turn:{id:'turn-one',status:'inProgress'}}});
           send({method:'item/started',params:{threadId:'parent-thread',turnId:'turn-one',item:{type:'userMessage',clientId:m.params.clientUserMessageId,content:[]}}});
+          if(mode==='shared-managed') {
+            for(const [threadId,sourceTurnId] of [['foreign','turn-one'],['parent-thread','desktop-turn'],['parent-thread','turn-one']]) {
+              send({method:'thread/prediction/updated',params:{threadId,sourceTurnId,result:{type:'completed',text:'Synthetic prediction'}}});
+            }
+          }
           if(mode==='shared-child'||mode==='shared-child-detach') send({method:'item/started',params:{threadId:'parent-thread',turnId:'turn-one',item:{type:'collabAgentToolCall',tool:'spawnAgent',senderThreadId:'parent-thread',receiverThreadIds:['child-thread']}}});
           if(mode==='shared-child-race') {
             userInput();
@@ -890,7 +895,9 @@ test('managed owner carries explicit execution settings to its atomic queue rese
   const registry = new CodexUserInputRegistry();
   const expected: CodexSharedOwnerSettings = { model: 'synthetic-requested-model', reasoningEffort: 'xhigh',
     cwd: process.cwd(), approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } };
+  const predictions: unknown[] = [];
   const run = runCodexAppServerTurn({ ...options('shared-managed', registry),
+    onPrediction: (...args) => { predictions.push(args); },
     turnOptions: { model: expected.model, effort: 'xhigh' },
     sharedTransport: { bridgePath, socketPath: '/synthetic/not-installed', managedOwner: true,
       expectedOwnerSettings: expected } });
@@ -899,6 +906,7 @@ test('managed owner carries explicit execution settings to its atomic queue rese
   await registry.answer({ profileId: 'codex-test', sessionId: 'parent-thread', requestId: request.id,
     answers: { choice: { answers: ['Custom target'] } } });
   assert.equal((await run).lastMessage, 'Done');
+  assert.deepEqual(predictions, [['parent-thread', 'turn-one', { type: 'completed', text: 'Synthetic prediction' }]]);
 });
 
 test('managed new input cannot implicitly inherit another client execution settings', async () => {

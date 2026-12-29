@@ -24,6 +24,7 @@ let scratch, listener, base, state;
 
 function reset() {
   state.live = 'delivered'; state.advice = [];
+  state.predictions = []; state.predictionStale = false;
   state.appended = []; state.enqueued = []; state.lookups = [];
   state.contextReads = []; state.contextDeletes = [];
   state.records = new Map();
@@ -46,6 +47,15 @@ before(async () => {
     createWorkModeRouter: () => express.Router(),
     createWorkFrameRouter: () => express.Router(),
     supportsBrief: profile => profile.provider === 'codex',
+    codexLiveInputCapability: id => ({ supported: id === 'fixture', protocol: 'steer-context-v1' }),
+    readPredictionSource: async (profile, session, item) =>
+      profile === 'fixture' && session === 'synthetic-session' && item === 'receipt'
+        && !(state.predictionStale && state.predictions.length)
+        ? { sourceTurnId: 'native-turn', completedAt: '2026-01-01T00:00:00.000Z' } : null,
+    composerPredictions: { read: async source => {
+      state.predictions.push(source);
+      return { state: 'ready', text: 'Synthetic suggestion' };
+    } },
     composerText: prompt => prompt,
     updatedAdvice: (profile,session,turn) => state.advice.push({profile,session,turn}),
     recordBriefLiveInput: async () => {},
@@ -184,6 +194,30 @@ const body = (extra = {}) => ({ profileId: 'fixture', sessionId: 'synthetic-sess
   clientRequestId: 'fixture-request', prompt: 'A synthetic follow-up', ...extra });
 const post = (value, route = '/messages') => fetch(base + route, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value),
+});
+
+test('predictions accept only an authenticated completed receipt, not a prompt, model or native turn', async () => {
+  const route = '/composer/prediction';
+  const ref = { profileId: 'fixture', sessionId: 'synthetic-session', itemId: 'receipt' };
+  const denied = await fetch(base + route, { method: 'POST', headers: {
+    host: 'private.fixture', 'x-forwarded-for': '198.51.100.42', 'x-fixture-auth-check': '1', 'content-type': 'application/json',
+  }, body: JSON.stringify(ref) });
+  assert.equal(denied.status, 401);
+  for (const extra of [{ model: 'x' }, { prompt: 'x' }, { sourceTurnId: 'x' }, { sessionId: '' }]) {
+    assert.equal((await post({ ...ref, ...extra }, route)).status, 400);
+  }
+  for (const extra of [{ profileId: 'other-provider' }, { sessionId: 'other' }, { itemId: 'other' }]) {
+    assert.deepEqual(await (await post({ ...ref, ...extra }, route)).json(), { state: 'unavailable' });
+  }
+  assert.equal(state.predictions.length, 0);
+  const ok = await post(ref, route);
+  assert.equal(ok.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await ok.json(), { state: 'ready', text: 'Synthetic suggestion', sourceTurnId: 'native-turn' });
+  assert.equal(state.predictions.length, 1);
+  state.predictions = []; state.predictionStale = true;
+  assert.deepEqual(await (await post(ref, route)).json(), { state: 'unavailable' });
+  assert.equal(state.predictions.length, 1);
+  assert.equal(state.enqueued.length, 0); assert.equal(state.appended.length, 0);
 });
 
 async function assertHttpSettled() {

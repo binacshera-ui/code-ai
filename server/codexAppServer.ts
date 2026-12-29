@@ -67,6 +67,7 @@ export interface CodexAppServerRunOptions {
   onSpawn?: (child: ChildProcessWithoutNullStreams) => void;
   /** Intended for status/deltas only; server request payloads are never forwarded. */
   onNotification?: (method: string, params: unknown) => void;
+  onPrediction?: (threadId: string, sourceTurnId: string, result: unknown) => void;
   onApprovalDenied?: (method: string) => void;
   /** Opt-in only: diagnose repeated owned tool failures, never infer from prose. */
   progressGuardEnabled?: boolean;
@@ -867,6 +868,12 @@ export async function runCodexAppServerTurn(options: CodexAppServerRunOptions): 
       registry.resolveNative(scope(), params.requestId, params.threadId);
     }
     const ownThread = params.threadId === sessionId;
+    if (frame.method === 'thread/prediction/updated') {
+      if (options.sharedTransport?.managedOwner && ownThread && sessionId && turnId && params.sourceTurnId === turnId) {
+        options.onPrediction?.(sessionId, turnId, params.result);
+      }
+      return;
+    }
     if (ownThread && params.turnId === turnId && (frame.method.includes('/delta')
         || ['item/started','item/completed'].includes(frame.method) && object(params.item) && params.item.type !== 'userMessage')) {
       lastNativeProgressAt = Date.now();
