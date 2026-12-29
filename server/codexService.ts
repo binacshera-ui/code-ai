@@ -6,7 +6,7 @@ import { sessionListLimit } from './sessionListLimit.js';
 import { readCodexRetryObservation } from './codexRetryObservation.mjs';
 import { readRecoveredQueueItems } from './codexQueueStore.mjs';
 import { isCodexInlineImage } from './codexAttachmentInputs.js';
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { randomUUID } from 'crypto';
 import { createReadStream, promises as fs, watch as watchFileSystem, type FSWatcher } from 'fs';
 import path from 'path';
@@ -682,6 +682,7 @@ registerCodexDeploymentDrainParticipant('native-codex', () => ({
   active: activeCodexRuns.size,
 }));
 const MODEL_CATALOG_CACHE_TTL_MS = 60_000;
+const pendingCatalogs = new Map<string, Promise<CodexAvailableModel[]>>();
 let modelCatalogCacheEpoch = 0;
 const modelCatalogCache = new Map<string, {
   accountScope: string;
@@ -964,7 +965,8 @@ export function sanitizeCodexCliFailure(
   return failureText;
 }
 
-function shouldRetryModelCatalogLoad(result: ReturnType<typeof spawnSync>) {
+type CatalogResult = { error: Error | null; stdout: string; stderr: string };
+function shouldRetryModelCatalogLoad(result: CatalogResult) {
   const failureText = [
     result.error?.message || '',
     stripBenignCodexStderr(result.stderr || ''),
@@ -4874,36 +4876,40 @@ async function loadCodexAvailableModels(profile: CodexProfile): Promise<CodexAva
   const epoch = modelCatalogCacheEpoch;
   const accountScope = await readCodexCatalogAccountScope(profile.codexHome);
   const cached = modelCatalogCache.get(profile.id);
-  if (cached && cached.accountScope === accountScope && cached.expiresAt > Date.now()) {
-    return cached.models.map((model) => ({
-      ...model,
-      supportedReasoningLevels: model.supportedReasoningLevels.map((level) => ({ ...level })),
-    }));
+  if (cached && cached.accountScope === accountScope && cached.expiresAt > Date.now()) return structuredClone(cached.models);
+  // Open tabs and the first send may all miss the same catalogue. Share the
+  // lookup only within the current login and explicit refresh generation.
+  const key = JSON.stringify([profile.id, accountScope, epoch]);
+  let pending = pendingCatalogs.get(key);
+  if (!pending) {
+    pending = readAvailableModels(profile, accountScope, epoch).finally(() => pendingCatalogs.delete(key));
+    pendingCatalogs.set(key, pending);
   }
+  return structuredClone(await pending);
+}
 
+async function readAvailableModels(profile: CodexProfile, accountScope: string, epoch: number) {
   const accountModels = await refreshCodexAccountModels(profile.codexHome, accountScope);
-  const runModelCatalogCommand = (env: NodeJS.ProcessEnv) => spawnSync(CODEX_BIN, ['debug', 'models'], {
-    cwd: profile.workspaceCwd,
-    env,
-    encoding: 'utf-8',
-    maxBuffer: 12 * 1024 * 1024,
-    windowsHide: true,
-    ...getProfileSpawnIdentity(profile),
+  const runModelCatalogCommand = (env: NodeJS.ProcessEnv) => new Promise<CatalogResult>(resolve => {
+    execFile(CODEX_BIN, ['debug', 'models'], {
+      cwd: profile.workspaceCwd,
+      env,
+      encoding: 'utf-8',
+      maxBuffer: 12 * 1024 * 1024,
+      windowsHide: true,
+      ...getProfileSpawnIdentity(profile),
+    }, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
   });
 
-  let result = runModelCatalogCommand(buildCodexProcessEnv(profile));
+  let result = await runModelCatalogCommand(buildCodexProcessEnv(profile));
 
-  if ((result.error || result.status !== 0) && shouldRetryModelCatalogLoad(result)) {
+  if (result.error && shouldRetryModelCatalogLoad(result)) {
     const fallbackEnv = buildFallbackCodexProcessEnv(profile);
     await fs.mkdir(String(fallbackEnv.CODEX_HOME), { recursive: true });
-    result = runModelCatalogCommand(fallbackEnv);
+    result = await runModelCatalogCommand(fallbackEnv);
   }
 
   if (result.error) {
-    throw result.error;
-  }
-
-  if (result.status !== 0) {
     throw new Error(
       sanitizeCodexCliFailure(profile, result.stderr || result.stdout || '', 'Failed to load Codex models')
     );
@@ -4971,11 +4977,7 @@ async function loadCodexAvailableModels(profile: CodexProfile): Promise<CodexAva
     models,
   });
 
-  return models.map((model) => ({
-    ...model,
-    supportedReasoningLevels: model.supportedReasoningLevels.map((level) => ({ ...level })),
-    availableResponseSpeedIds: [...(model.availableResponseSpeedIds || [])],
-  }));
+  return models;
 }
 
 export function invalidateCodexModelCatalogCache(profileId?: string): void {

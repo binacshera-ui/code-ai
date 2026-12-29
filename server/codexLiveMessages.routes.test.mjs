@@ -54,7 +54,7 @@ before(async () => {
     SessionReadReceiptStore: class {},
     resolveCodexQueueSessionId: async () => null,
     getAgentSessionLinkForSession: async () => null,
-    getAgentSessionDetail: async () => ({ cwd: scratch }),
+    getAgentSessionDetail: async () => { state.historyReads++; return { cwd: scratch }; },
     resolveCodexFolderPath: async value => ({ resolvedPath: value }),
     getForkDraftSession: async () => null,
     isSupportProfile: () => false,
@@ -207,6 +207,7 @@ test('active delivery returns its native receipt without enqueueing, consuming c
 });
 
 test('idle existing and new conversations retain the regular queue path', async () => {
+  state.historyReads = 0;
   state.live = 'idle';
   const idle = await post(body()); assert.equal(idle.status, 202); assert.equal(state.advice.length,0);
   assert.equal((await idle.json()).item.status, 'queued');
@@ -215,6 +216,7 @@ test('idle existing and new conversations retain the regular queue path', async 
   assert.equal(fresh.status, 202); assert.equal((await fresh.json()).item.status, 'queued');
   assert.equal(state.appended.length, 1, 'a new conversation must not probe a live turn');
   assert.equal(state.enqueued.length, 2);
+  assert.equal(state.historyReads, 0, 'admission without anchors or conversation search should not parse history');
 });
 
 test('saved drafts bypass live input and preserve the existing non-running draft behavior', async () => {

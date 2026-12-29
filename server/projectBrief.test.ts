@@ -92,6 +92,22 @@ test('a follow-up arriving during the save reads the new brief; other projects d
   assert.match((await waiting)!.context, /fresh brief/);
 });
 
+test('a slow editor does not stall the next send or present an in-flight brief as current', async t => {
+  let release!: () => void;
+  const { service, make, cwd } = await fixture(t, () => new Promise(resolve => {
+    release = () => resolve('fresh brief');
+  }));
+  service.submit(make('one', 'goal'));
+  const started = Date.now();
+  try {
+    const current = await service.prepare('owner', 'other-session', cwd);
+    assert.ok(Date.now() - started < 1000);
+    assert.match(current!.context, /חסר עדכון/);
+  } finally { release(); }
+  await service.idle();
+  assert.match((await service.prepare('owner', 'other-session', cwd))!.context, /fresh brief/);
+});
+
 test('existing brief is retained, direct and automatic updates serialize and private inputs stay out of the folder chat', async t => {
   const { service, make, cwd, root } = await fixture(t, async (job, current) =>
     current.text + ' ' + job.messages[0].text);

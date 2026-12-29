@@ -149,13 +149,13 @@ export class ProjectBriefs {
     if (active) {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([active.done, new Promise(resolve => { timeout = setTimeout(resolve, 1800); })]);
+        await Promise.race([active.done, new Promise(resolve => { timeout = setTimeout(resolve, 100); })]);
       } finally { clearTimeout(timeout); }
       const latest = await this.preference(profileId, sessionKey);
       if (latest.projectBriefEnabled === false || (latest.projectBriefEpoch || '') !== scope.epoch) return null;
     }
     const text = this.read(profileId, scope.cwd).text;
-    const gap = this.hasGap(profileId, cwd);
+    const gap = this.active.has(projectKey(profileId, scope.cwd)) || this.hasGap(profileId, cwd);
     return { scope, context: briefContext(gap ? 'חסר עדכון. אין להסיק מהבריף שפעילות נמשכת או מאושרת. בדוק את ההוראות הישירות ומצב העבודה העדכני.\n' + text : text) };
   }
 

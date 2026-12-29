@@ -35,6 +35,7 @@ import { WorkModeStatus } from './WorkModeStatus';
 import { WorkFrameModeControl, WorkFramePanel, WORK_FRAME_PANEL_ID } from './WorkFramePanel';
 import { ProjectBriefControl, ProjectBriefTopic } from './ProjectBriefControl';
 import { ProjectAdvice } from './ProjectAdvice';
+import { ComposerInput, useSuggestionPreference } from './ComposerInput';
 import { releaseWorkModeHoldsForUser, stopQueueItemForUser } from './workModeOwnerActions';
 import { WorkModeCards, WorkModeBadges } from './WorkModeCards';
 import { useSessionWorkModes } from './useSessionWorkModes';
@@ -68,6 +69,7 @@ import { collectSessionActivity } from './sessionUnread';
 import ReactMarkdown from 'react-markdown';
 import { MarkdownFileImage, MarkdownImageLinkContext } from './MarkdownFileImage';
 import { HtmlFilePreview } from './HtmlFilePreview';
+import { AnswerVisual, remarkVisualizations } from './AnswerVisual';
 import {
   filePreviewDirectory,
   isHtmlFilePreview,
@@ -298,6 +300,8 @@ interface AuthStatus {
 
 interface CodexProfile {
   projectBriefSession?: boolean;
+  composerSuggestions?: boolean;
+  liveInput?: ComposerLiveInputCapability;
   id: string;
   label: string;
   provider: 'codex' | 'claude' | 'gemini';
@@ -6366,7 +6370,7 @@ const MessageMarkdown = memo(function MessageMarkdown({
       style={{ direction: 'rtl', unicodeBidi: 'isolate' }}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkIsolateMixedBidiText]}
+        remarkPlugins={isUser ? [remarkGfm, remarkIsolateMixedBidiText] : [remarkGfm, remarkVisualizations, remarkIsolateMixedBidiText]}
         urlTransform={markdownFileUrlTransform}
         components={{
           p: ({ children }) => (
@@ -6509,6 +6513,14 @@ const MessageMarkdown = memo(function MessageMarkdown({
               const languageMatch = typeof codeProps.className === 'string'
                 ? codeProps.className.match(/language-([A-Za-z0-9_-]+)/)
                 : null;
+
+              const language = languageMatch?.[1]?.toLowerCase();
+              if (!isUser && (language === 'mermaid' || language === 'svg' || language === 'html'
+                || (language === 'visualize' && codeProps['data-visual-file'] === 'yes'))) {
+                const code = blockCode.replace(/\n$/, '');
+                return <AnswerVisual key={sourceServerId + ':' + language + ':' + code} language={language} code={code}
+                  serverId={sourceServerId} fetchFile={codexFetch} onOpen={onOpenFilePreview} />;
+              }
 
               if (languageMatch?.[1] === 'bina-flow' || languageMatch?.[1] === 'bina_flow' || languageMatch?.[1] === 'flow-json') {
                 return (
@@ -15704,6 +15716,7 @@ export function CodexMobileApp() {
   const [selectedSession, setSelectedSession] = useState<CodexSessionDetail | null>(null);
   const [search, setSearch] = useState('');
   const [prompt, setPrompt] = useState('');
+  const suggestions = useSuggestionPreference();
   const [workbenchSelections, setWorkbenchSelections] = useState<WorkbenchElementSelection[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [composerDeliveryNotice, setComposerDeliveryNotice] = useState<{ scope: string; epoch: number } | null>(null);
@@ -15732,6 +15745,7 @@ export function CodexMobileApp() {
   const [isCheckingAccess, setIsCheckingAccess] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [pendingPreview, setPendingPreview] = useState<{ scope: string; epoch: number; text: string } | null>(null);
   const [isContinuingAbortedSession, setIsContinuingAbortedSession] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -19779,7 +19793,11 @@ export function CodexMobileApp() {
     return queueSubmission.run({
       fingerprint: submissionFingerprint,
       createRequestId: buildQueueId,
-      sending: setIsSending,
+      sending: sending => {
+        setIsSending(sending);
+        setPendingPreview(sending && sendTicket && !saveAsDraft && !scheduledFor && trimmedPrompt && !trimmedPrompt.startsWith('/')
+          ? { ...sendTicket, text: trimmedPrompt } : null);
+      },
       request: async (clientRequestId) => {
         attemptRequestId = clientRequestId;
         setError(null);
@@ -19793,7 +19811,9 @@ export function CodexMobileApp() {
           return null;
         }
         const pinnedEndpoint = composerMessageEndpointPins.read(clientRequestId);
-        let supportsLiveInput = composerLiveInputCapability.read(composerLiveInputScope);
+        let supportsLiveInput = composerLiveInputCapability.read(composerLiveInputScope)
+          ?? (activeServerRef.current === serverId && currentProfile?.liveInput?.protocol === 'steer-context-v1'
+            ? currentProfile.liveInput.supported : undefined);
         if (!pinnedEndpoint && currentProfile?.provider === 'codex' && !saveAsDraft && !scheduledFor && scheduleType === 'once'
           && supportsLiveInput === undefined) {
           await loadModelCatalog(profileId);
@@ -22936,6 +22956,17 @@ export function CodexMobileApp() {
     'from-indigo-400 via-violet-300 to-sky-300',
   ][thinkingPulseIndex % 3];
   const isCurrentConversationRunning = currentSessionActiveQueueCount > 0;
+  const lastMessage = useMemo(() => {
+    const entries = selectedSession?.timeline || [];
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].entryType === 'message') return entries[i];
+  }, [selectedSession?.timeline]);
+  const suggestionItemId = suggestions.enabled && currentProfile?.composerSuggestions && isDocumentVisible
+    && !isSending && !isUploading && !scheduledFor && !isScheduleOpen && !draftAttachments.length && !workbenchSelections.length
+    && !isCurrentConversationRunning && selectedSession?.id === selectedSessionId && !isSidebarOpen
+    && lastMessage?.role === 'assistant' && lastMessage.kind === 'final'
+    && latestConversationQueueItem?.status === 'completed' && latestConversationQueueItem.sessionId === selectedSessionId
+    && Date.parse(lastMessage.timestamp) >= Date.parse(latestConversationQueueItem.startedAt || latestConversationQueueItem.createdAt)
+    ? latestConversationQueueItem.id : null;
   const transferTargetProfiles = useMemo(
     () => resolveTransferTargetProfiles(visibleProfiles, currentProfile),
     [currentProfile, visibleProfiles]
@@ -24120,7 +24151,14 @@ export function CodexMobileApp() {
             </div>
           )}
 
-          {isSending && (
+          {pendingPreview && queueRequestScope.current(pendingPreview) ? (
+            <div className="code-ai-user-bubble rounded-2xl border px-4 py-3 text-right">
+              <p dir="auto" className="line-clamp-4 whitespace-pre-wrap break-words">{pendingPreview.text.slice(0, 600)}</p>
+              <span role="status" className="mt-1 flex items-center gap-1 text-xs text-slate-500">
+                <Loader2 className="h-3 w-3 animate-spin" /> בשליחה…
+              </span>
+            </div>
+          ) : isSending && !pendingPreview && (
             <div className="flex w-full justify-end">
               <div className="flex w-full items-end gap-2">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 shadow-sm">
@@ -25218,26 +25256,10 @@ export function CodexMobileApp() {
                   </button>
                 </div>
 
-                <Textarea
-                  ref={composerTextareaRef}
-                  dir="rtl"
-                  value={prompt}
-                  onChange={(event) => setPrompt(event.target.value)}
-                  onPaste={(event) => { void handleComposerPaste(event); }}
-                  placeholder="הודעה חדשה, בקשה או תזמון..."
-                  className="max-h-32 flex-1 resize-none border-0 bg-transparent px-2 py-3 text-right text-[15px] text-slate-800 shadow-none placeholder:text-slate-300 focus-visible:ring-0"
-                  rows={1}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      if (isMobileEnterBehavior) {
-                        return;
-                      }
-
-                      event.preventDefault();
-                      void enqueueCurrentPrompt();
-                    }
-                  }}
-                />
+                <ComposerInput inputRef={composerTextareaRef} serverId={serverId} profileId={profileId}
+                  sessionId={selectedSessionId} itemId={suggestionItemId} request={fetchJsonForServer}
+                  prompt={prompt} setPrompt={setPrompt} mobile={isMobileEnterBehavior}
+                  onSend={() => void enqueueCurrentPrompt()} onPaste={event => void handleComposerPaste(event)} />
 
                 <div className="relative ml-1 flex shrink-0 flex-col items-center justify-end gap-1 self-stretch">
                   <div className="flex items-center">
@@ -25862,6 +25884,14 @@ export function CodexMobileApp() {
         onOpenWorkMode={openWorkModeDialog}
         onReloadWorkModes={() => void workModes.reload()}
         workFrameControl={profileId && currentQueueKey ? <>
+          {currentProfile?.composerSuggestions && <button type="button" role="switch" aria-checked={suggestions.enabled}
+            className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-right"
+            onClick={suggestions.toggle}>
+            <span className="flex-1 text-sm font-bold text-slate-800">הצעה לשאלה הבאה
+              <span className="mt-1 block text-xs font-normal text-slate-500">קריאת מודל נוספת אחרי תשובה. ההעדפה נשמרת בדפדפן הזה.</span>
+            </span>
+            <span className="text-xs font-bold text-sky-700">{suggestions.enabled ? 'פעיל' : 'כבוי'}</span>
+          </button>}
           {currentProfile?.projectBriefSession && activeComposerCwd && <ProjectAdvice
             key={JSON.stringify([serverId,profileId,currentQueueKey,activeComposerCwd])}
             profileId={profileId} serverId={serverId} sessionKey={currentQueueKey} cwd={activeComposerCwd} request={fetchJsonForServer} />}

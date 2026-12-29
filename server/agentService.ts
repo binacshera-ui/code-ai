@@ -6,6 +6,7 @@ import { beginAgentRunPreparation, agentRunPreparation, cancelAgentRunPreparatio
 import { isCodexApiModel } from '../shared/codexApiModels.mjs';
 import { createProjectBriefs, ensureBriefRule, supportsBrief } from './projectBriefAgent.js';
 import { startAdvice } from './projectAdviceRuntime.js';
+import { createComposerSuggestions } from './composerSuggestion.js';
 import type { BriefEdit, BriefScope } from './projectBrief.js';
 import { rebindSessionFocusMode } from './codexFocusMode.js';
 import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
@@ -124,6 +125,7 @@ import {
 export type AgentProfile = CodexProfile;
 
 export const projectBriefs = createProjectBriefs(acquireCodexDeploymentAdmission);
+export const suggestNextQuestion = createComposerSuggestions(acquireCodexDeploymentAdmission);
 export function submitBrief(edit: BriefEdit) {
   try { projectBriefs.submit(edit); }
   catch { console.warn('[project-brief] Unable to schedule background update.'); }
@@ -567,14 +569,10 @@ async function runAdmittedAgentPrompt(
   const preparation = agentRunPreparation(options.runId);
   const prepare = <T>(operation: () => Promise<T>) => preparation ? preparation.wait(operation) : operation();
   await prepare(() => prepareInternalProfileHome(profile));
-  const resolvedCwd = options.cwd || (
-    sessionId
-      ? (await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 1 }).catch(() => null)))?.cwd || profile.workspaceCwd
-      : profile.workspaceCwd
-  );
   const beforeDetail: CodexSessionDetail | null = sessionId
     ? await prepare(() => getAgentSessionDetail(sessionId, profile.id, { tail: 80 }).catch(() => null))
     : null;
+  const resolvedCwd = options.cwd || beforeDetail?.cwd || profile.workspaceCwd;
   const frameScope = options.workFrameScope ?? (sessionId ? { profileId: profile.id, sessionKey: sessionId } : null);
   const framePrompt = frameScope && await prepare(() => buildWorkFramePrompt(frameScope, profile.id).catch(() => {
     console.warn('[work-frame] Could not prepare the conversation tool.');

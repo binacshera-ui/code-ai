@@ -80,10 +80,11 @@ export function buildActionRestrictionPromptAdditions(
 export async function buildSessionPromptAdditionsContext(options: {
   profileId: string;
   sessionKey: string;
-  cwd: string | null;
+  cwd: string | null | (() => Promise<string>);
+  selection?: Awaited<ReturnType<typeof getSessionContextSelection>>;
 }): Promise<string | null> {
   const [selection, conversationSearchMode, flowMode] = await Promise.all([
-    getSessionContextSelection(options.profileId, options.sessionKey),
+    options.selection ?? getSessionContextSelection(options.profileId, options.sessionKey),
     getSessionConversationSearchModeRecord(options.profileId, options.sessionKey),
     getSessionFlowMode(options.profileId, options.sessionKey),
   ]);
@@ -98,8 +99,11 @@ export async function buildSessionPromptAdditionsContext(options: {
     return null;
   }
 
+  // Reading the conversation just to discover its folder can parse a large rollout.
+  const needsCwd = selection.anchorIds.length > 0 || conversationSearchMode?.enabled;
+  const cwd = !needsCwd ? null : typeof options.cwd === 'function' ? await options.cwd() : options.cwd;
   const [allAnchors, selectedSkills, selectedReminders] = await Promise.all([
-    options.cwd ? listProjectAnchors(options.cwd) : Promise.resolve([]),
+    cwd && selection.anchorIds.length ? listProjectAnchors(cwd) : Promise.resolve([]),
     getUnifiedSkillsByIds(selection.skillIds),
     getSessionRemindersByIds(options.profileId, options.sessionKey, selection.reminderIds),
   ]);
@@ -134,7 +138,7 @@ export async function buildSessionPromptAdditionsContext(options: {
       mode: conversationSearchMode,
       profileId: options.profileId,
       sessionKey: options.sessionKey,
-      cwd: options.cwd,
+      cwd,
     })
     : null;
 

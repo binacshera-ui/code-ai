@@ -41,7 +41,7 @@ export function ensureBriefRule(home: string) {
 /** Reuse the profile's authorized inference route, never its plugins, MCP servers,
  * project instructions or hooks. User content is supplied only through stdin. */
 async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd: string, env: NodeJS.ProcessEnv,
-  identity: { uid?: number; gid?: number }, signal: AbortSignal, role?: string) {
+  identity: { uid?: number; gid?: number }, signal: AbortSignal, role?: string, effort = role ? 'high' : 'low') {
   const config = await fs.readFile(path.join(profile.codexHome, 'config.toml'), 'utf8')
     .catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
   const root = config.split(/^\s*\[/m, 1)[0];
@@ -87,16 +87,14 @@ async function editorArgs(profile: CodexProfileConfig, model: string | null, cwd
     if (identity.uid !== undefined && identity.gid !== undefined) await fs.chown(filename, identity.uid, identity.gid);
     args.push('-c', setting + '=' + JSON.stringify(filename));
   }
-  if (role && entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'high')) {
-    args.push('-c', 'model_reasoning_effort="high"');
-  } else if (!role && entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === 'low')) {
-    args.push('-c', 'model_reasoning_effort="low"');
+  if (entry.supported_reasoning_levels?.some((v: { effort: string }) => v.effort === effort)) {
+    args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort));
   }
   return { args: [...args, '--model', entry.slug], editorModel: entry.slug };
 }
 
 export async function runBriefEditor(profile: CodexProfileConfig, model: string | null, prompt: string, signal: AbortSignal,
-  key: string, threadId: string | null, role?: string) {
+  key: string, threadId: string | null, role?: string, effort?: 'low' | 'high') {
   // An isolated reviewer can own its temporary workspace, never repair the source profile.
   const identity = getProfileSpawnIdentity(profile, { repair: false });
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-ai-brief-'));
@@ -117,7 +115,7 @@ export async function runBriefEditor(profile: CodexProfileConfig, model: string 
     if (identity.uid !== undefined && identity.gid !== undefined) {
       for (const dir of [path.dirname(sessions), sessions, home, cwd, root]) await fs.lchown(dir, identity.uid, identity.gid);
     }
-    const { args, editorModel } = await editorArgs(profile, model, cwd, env, identity, signal, role);
+    const { args, editorModel } = await editorArgs(profile, model, cwd, env, identity, signal, role, effort);
     if (threadId) args.push('resume', threadId);
     args.push('-');
     signal.throwIfAborted();

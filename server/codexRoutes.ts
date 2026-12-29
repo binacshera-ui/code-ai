@@ -48,6 +48,7 @@ import {
   updateAgentPermissionMode,
   updateAgentResponseSpeed,
   projectBriefs,
+  suggestNextQuestion,
 } from './agentService.js';
 import { CLIENT_CRASH_LOG } from './codexCrashLogs.js';
 import {
@@ -1856,10 +1857,28 @@ router.get('/profiles', requireCodexAccess, async (_req, res) => {
     const profiles = mode ? filterProfilesByMode(allProfiles, mode) : allProfiles;
     res.json({ workFrame: true, profiles: profiles.map(profile => {
       const configured = findConfiguredProfile(profile.id);
-      return configured && supportsBrief(configured) ? { ...profile, projectBriefSession: true } : profile;
+      return configured && supportsBrief(configured) ? {
+        ...profile, projectBriefSession: true, composerSuggestions: true, liveInput: codexLiveInputCapability(profile.id),
+      } : profile;
     }) });
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Failed to load Codex profiles' });
+  }
+});
+
+router.post('/composer-suggestion', requireCodexAccess, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { profileId, sessionId, itemId } = req.body || {};
+  const profile = findConfiguredProfile(profileId);
+  if (!profile || typeof sessionId !== 'string' || typeof itemId !== 'string') {
+    res.status(400).json({ error: 'Missing conversation or completion' });
+    return;
+  }
+  try {
+    const item = await getCodexQueueItem(itemId);
+    res.json({ suggestion: await suggestNextQuestion(profile, sessionId, item) });
+  } catch {
+    res.json({ suggestion: null });
   }
 });
 
@@ -5789,21 +5808,16 @@ const handleMessageCreate = async (req: Request, res: Response) => {
     const effectivePromptPreview = supportEnvelope?.promptPreview || promptPreview;
     const effectiveSessionInstruction = buildSupportSessionInstruction(sessionInstruction, supportEnvelope);
     const sessionContextKey = sessionId || queueKey;
-    const sessionContextSelection = sessionContextKey
-      ? await getSessionContextSelection(visibleProfileId, sessionContextKey)
-      : {
-        anchorIds: [],
-        skillIds: [],
-        reminderIds: [],
-        agentSessionDraftId: null,
-        professionalMode: false,
-        annotationsMode: false,
-        goalMode: false,
-        actionRestriction: null,
-      };
-    const sessionBrowserModeRecord = sessionContextKey
-      ? await getSessionBrowserModeRecord(visibleProfileId, sessionContextKey)
-      : null;
+    const [sessionContextSelection, sessionBrowserModeRecord, sessionDesignModeRecord, sessionUxModeRecord,
+      sessionProjectModeRecord, sessionPersonalChromeModeRecord, sessionPhoneModeRecord] = await Promise.all([
+      getSessionContextSelection(visibleProfileId, sessionContextKey),
+      getSessionBrowserModeRecord(visibleProfileId, sessionContextKey),
+      getSessionDesignModeRecord(visibleProfileId, sessionContextKey),
+      getSessionUxModeRecord(visibleProfileId, sessionContextKey),
+      getSessionProjectModeRecord(visibleProfileId, sessionContextKey),
+      getSessionPersonalChromeModeRecord(visibleProfileId, sessionContextKey),
+      getSessionPhoneModeRecord(visibleProfileId, sessionContextKey),
+    ]);
     const sessionBrowserMode = sessionBrowserModeRecord
       ? {
         enabled: sessionBrowserModeRecord.enabled === true,
@@ -5814,36 +5828,13 @@ const handleMessageCreate = async (req: Request, res: Response) => {
           : null,
       }
       : null;
-    const sessionDesignModeRecord = sessionContextKey
-      ? await getSessionDesignModeRecord(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionDesignMode = sessionDesignModeRecord
-      ? await getSessionDesignMode(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionUxModeRecord = sessionContextKey
-      ? await getSessionUxModeRecord(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionUxMode = sessionUxModeRecord
-      ? await getSessionUxMode(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionProjectModeRecord = sessionContextKey
-      ? await getSessionProjectModeRecord(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionProjectMode = sessionProjectModeRecord
-      ? await getSessionProjectMode(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionPersonalChromeModeRecord = sessionContextKey
-      ? await getSessionPersonalChromeModeRecord(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionPersonalChromeMode = sessionPersonalChromeModeRecord
-      ? await getSessionPersonalChromeMode(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionPhoneModeRecord = sessionContextKey
-      ? await getSessionPhoneModeRecord(visibleProfileId, sessionContextKey)
-      : null;
-    const sessionPhoneMode = sessionPhoneModeRecord
-      ? await getSessionPhoneMode(visibleProfileId, sessionContextKey)
-      : null;
+    const sessionProjectMode = sessionProjectModeRecord;
+    const [sessionDesignMode, sessionUxMode, sessionPersonalChromeMode, sessionPhoneMode] = await Promise.all([
+      sessionDesignModeRecord && getSessionDesignMode(visibleProfileId, sessionContextKey),
+      sessionUxModeRecord && getSessionUxMode(visibleProfileId, sessionContextKey),
+      sessionPersonalChromeModeRecord && getSessionPersonalChromeMode(visibleProfileId, sessionContextKey),
+      sessionPhoneModeRecord && getSessionPhoneMode(visibleProfileId, sessionContextKey),
+    ]);
     if (sessionBrowserModeRecord?.enabled && configuredProfile.provider !== 'codex') {
       res.status(400).json({ error: 'מצב דפדפן אמיתי זמין כרגע רק לסשני Codex.' });
       return;
@@ -5868,18 +5859,14 @@ const handleMessageCreate = async (req: Request, res: Response) => {
       res.status(400).json({ error: 'מצב שליטה בטלפון זמין כרגע רק לסשני Codex.' });
       return;
     }
-    const contextCwd = cwd || (
-      sessionId
-        ? (await getAgentSessionDetail(sessionId, profileId, { tail: 1 }).catch(() => null))?.cwd || configuredProfile.workspaceCwd
-        : configuredProfile.workspaceCwd
-    );
-    const additionsPromptSuffix = sessionContextKey
-      ? await buildSessionPromptAdditionsContext({
-        profileId: visibleProfileId,
-        sessionKey: sessionContextKey,
-        cwd: contextCwd,
-      })
-      : null;
+    const additionsPromptSuffix = await buildSessionPromptAdditionsContext({
+      profileId: visibleProfileId,
+      sessionKey: sessionContextKey,
+      selection: sessionContextSelection,
+      cwd: cwd || (sessionId
+        ? async () => (await getAgentSessionDetail(sessionId, profileId, { tail: 1 }).catch(() => null))?.cwd || configuredProfile.workspaceCwd
+        : configuredProfile.workspaceCwd),
+    });
     const effectivePrompt = [basePrompt, additionsPromptSuffix]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       .join('\n\n');
