@@ -6,7 +6,7 @@ type Reference = {
   nativeSubmission?: { deliveryPhase: string; turnId: string | null } | null;
 };
 type Entry = { entryType: string; timestamp: string; role?: string; kind?: string };
-type Reply = { state: 'ready' | 'unsupported' | 'none' | 'unavailable'; text?: string; sourceTurnId?: string };
+type Reply = { state: 'ready' | 'unsupported' | 'none' | 'unavailable'; text?: string; sourceTurnId?: string; via?: 'sample' };
 type Options = {
   serverId: string; profileId: string; sessionId: string | null; supported: boolean;
   item: Reference | null; timeline?: Entry[]; active: boolean; mobile: boolean;
@@ -116,7 +116,7 @@ export function useComposerPrediction(options: Options) {
   }, [input, text, mobile, key]);
 
   return {
-    text, enabled, unsupported: result?.state === 'unsupported',
+    text, enabled, sampled: result?.via === 'sample', unsupported: result?.state === 'unsupported',
     toggle() {
       setSetting({ key: preference, enabled: !enabled });
       try { localStorage.setItem(preference, enabled ? 'off' : 'on'); } catch { /* Per-tab preference. */ }

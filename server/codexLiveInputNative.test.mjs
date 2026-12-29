@@ -32,6 +32,7 @@ async function frontend(t, options = {}) {
 test('connects only the validated product frontend and exposes reads/CAS steer, never starts or cancels work', async t => {
   const f = await frontend(t), connection = await connectCodexLiveInput({ codexHome: f.home });
   t.after(() => connection.close());
+  assert.equal(connection.samplePrediction, undefined, 'legacy broker could hold the send lock');
   await connection.rpc('thread/read', { threadId: 'thread-one', includeTurns: false });
   await connection.rpc('turn/steer', { threadId: 'thread-one', expectedTurnId: 'turn-one', input: [{ type: 'text', text: 'neutral message' }] });
   for (const method of ['turn/start', 'turn/interrupt', 'thread/queue/add', 'thread/settings/update', 'thread/resume',
@@ -95,6 +96,24 @@ test('predictions require both ACK and a notification for the owned thread and s
   await assert.rejects(connection.predict('native-thread', 'rejected'), { code: -32601 });
   await assert.rejects(connection.predict('native-thread', 'missing'), { code: 'NATIVE_PREDICTION_TIMEOUT' });
   await assert.rejects(connection.predict('native-thread', ''), { code: 'NATIVE_PREDICTION_INVALID' });
+});
+
+test('only the dedicated draft method can sample, with a fixed prompt and no model override', async t => {
+  const f = await frontend(t, { initialize: { codeAiSharedOwner: {
+    version: 1, turnSettings: true, historyReads: 'canonical-v1', concurrentSample: true,
+  } } });
+  const connection = await connectCodexLiveInput({ codexHome: f.home });
+  t.after(() => connection.close());
+  await assert.rejects(connection.rpc('thread/sample', { prompt: 'untrusted' }), { code: 'NATIVE_METHOD_NOT_ALLOWED' });
+  await assert.rejects(connection.samplePrediction('thread', ''), { code: 'NATIVE_PREDICTION_INVALID' });
+  await connection.samplePrediction('thread', 'turn', { model: 'override', prompt: 'untrusted' });
+  const frames = f.calls.filter(frame => frame.method === 'thread/sample');
+  assert.equal(frames.length, 1);
+  const { prompt, ...fields } = frames[0].params;
+  assert.match(prompt, /next question/);
+  assert.doesNotMatch(prompt, /untrusted/);
+  assert.deepEqual(fields, { threadId: 'thread', expectedTurnId: 'turn', allowInProgressTurn: false,
+    stream: false, disableMcp: true, effort: 'low' });
 });
 
 test('missing or public product socket directory does not fall back to a backend socket', async t => {

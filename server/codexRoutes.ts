@@ -23,6 +23,8 @@ import {
 } from './codexService.js';
 import { appendCodexLiveMessage, codexLiveInputCapability } from './codexLiveMessages.js';
 import { composerPredictions } from './codexComposerPredictions.js';
+import { acquireCodexDeploymentAdmission } from './codexDeploymentDrain.mjs';
+import { assertSubscriptionQuotaAllowed, registerSubscriptionQuotaStopListener } from './subscriptionQuotaStop.js';
 import { composerText } from './projectBrief.js';
 import { supportsBrief } from './projectBriefAgent.js';
 import { withCodexMessageAdmission, shouldAppendLiveMessage } from './codexMessageAdmission.mjs';
@@ -1884,7 +1886,20 @@ router.post('/composer/prediction', requireCodexAccess, async (req, res) => {
     }
     const source = await readPredictionSource(profileId, sessionId, itemId);
     if (!source) { res.json({ state: 'unavailable' }); return; }
-    const result = await composerPredictions.read({ profileId, codexHome: profile.codexHome, threadId: sessionId, ...source });
+    const result = await composerPredictions.read(
+      { profileId, codexHome: profile.codexHome, threadId: sessionId, ...source },
+      async (run, cancel) => {
+        const admission = acquireCodexDeploymentAdmission('composer-sample');
+        const stop = registerSubscriptionQuotaStopListener(event => {
+          if (event.profileIds.includes(profileId)) cancel();
+        });
+        try {
+          await assertSubscriptionQuotaAllowed(profile);
+          if (res.destroyed || (await readPredictionSource(profileId, sessionId, itemId))?.sourceTurnId !== source.sourceTurnId) return;
+          return await run();
+        } finally { stop(); admission.release(); }
+      },
+    );
     if (result.state === 'ready') {
       const current = await readPredictionSource(profileId, sessionId, itemId);
       if (current?.sourceTurnId !== source.sourceTurnId) { res.json({ state: 'unavailable' }); return; }

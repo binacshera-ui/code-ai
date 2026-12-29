@@ -7,6 +7,7 @@ export class CodexLiveInputNativeError extends Error {
 export interface CodexLiveInputConnection {
   rpc(method: string, params: Record<string, unknown>): Promise<any>;
   predict(threadId: string, sourceTurnId: string): Promise<unknown>;
+  samplePrediction?(threadId: string, sourceTurnId: string): Promise<unknown>;
   close(): void | Promise<void>;
 }
 export function connectCodexLiveInput(options: {codexHome: string; expectedUid?: number; requestTimeoutMs?: number}): Promise<CodexLiveInputConnection>;

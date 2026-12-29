@@ -425,6 +425,18 @@ export class CodexSharedOwnerBroker {
   }
 
   async handle(channel, frame) {
+    // Codex gives thread/sample its own ephemeral snapshot with expectedTurnId.
+    // Don't wait behind a mutation or hold the user's send lock during inference.
+    if (frame.method === 'thread/sample' && channel.clientName === 'code-ai' && frame.params?.allowInProgressTurn === false) {
+      const { threadId, expectedTurnId } = frame.params;
+      if (!ID(threadId) || !ID(expectedTurnId)
+          || this.locks.has(threadId) || this.preparing.has(threadId) || this.globalWriters
+          || !this.storageHealthy || this.records.get(threadId)?.turnComplete === false) {
+        throw new BrokerRefusal('sample-source-busy');
+      }
+      this.assertAdmission(frame);
+      return channel.call(frame.method, frame.params);
+    }
     if (frame.method === 'thread/queue/add' && Object.hasOwn(frame.params ?? {}, 'codeAiTurnSettings')) {
       return this.pinAndEnqueue(channel, frame.params);
     }
@@ -774,7 +786,8 @@ export async function startCodexSharedOwnerBroker({ socketPath, backendSocket, c
         if (frame.method === 'initialize') initialized = true;
         sendFront({ id: frame.id,
           result: frame.method === 'initialize'
-            ? { ...result, codeAiSharedOwner: { version: 1, turnSettings: true, historyReads: 'canonical-v1' } } : result });
+            ? { ...result, codeAiSharedOwner: { version: 1, turnSettings: true, historyReads: 'canonical-v1',
+              concurrentSample: true } } : result });
       }).catch(error => {
         if (front.readyState !== WebSocket.OPEN || !Object.hasOwn(frame, 'id')) return;
         sendFront({ id: frame.id, error: {

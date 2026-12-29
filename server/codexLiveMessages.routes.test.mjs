@@ -25,6 +25,8 @@ let scratch, listener, base, state;
 function reset() {
   state.live = 'delivered'; state.advice = [];
   state.predictions = []; state.predictionStale = false;
+  state.sample = false; state.quotaBlocked = false; state.sampled = 0;
+  state.quotaChecks = 0; state.sampleAdmissions = 0; state.sampleListeners = 0;
   state.appended = []; state.enqueued = []; state.lookups = [];
   state.contextReads = []; state.contextDeletes = [];
   state.records = new Map();
@@ -52,8 +54,26 @@ before(async () => {
       profile === 'fixture' && session === 'synthetic-session' && item === 'receipt'
         && !(state.predictionStale && state.predictions.length)
         ? { sourceTurnId: 'native-turn', completedAt: '2026-01-01T00:00:00.000Z' } : null,
-    composerPredictions: { read: async source => {
+    acquireCodexDeploymentAdmission: kind => {
+      assert.equal(kind, 'composer-sample');
+      state.sampleAdmissions++;
+      return { release: () => { state.sampleAdmissions--; } };
+    },
+    registerSubscriptionQuotaStopListener: () => {
+      state.sampleListeners++;
+      return () => { state.sampleListeners--; };
+    },
+    assertSubscriptionQuotaAllowed: async profile => {
+      assert.equal(profile.id, 'fixture');
+      state.quotaChecks++;
+      if (state.quotaBlocked) throw Error('quota blocked');
+    },
+    composerPredictions: { read: async (source, gate) => {
       state.predictions.push(source);
+      if (state.sample) return gate(async () => {
+        state.sampled++;
+        return { state: 'ready', via: 'sample', text: 'Next?' };
+      }, () => {});
       return { state: 'ready', text: 'Synthetic suggestion' };
     } },
     composerText: prompt => prompt,
@@ -217,6 +237,28 @@ test('predictions accept only an authenticated completed receipt, not a prompt, 
   state.predictions = []; state.predictionStale = true;
   assert.deepEqual(await (await post(ref, route)).json(), { state: 'unavailable' });
   assert.equal(state.predictions.length, 1);
+  assert.equal(state.enqueued.length, 0); assert.equal(state.appended.length, 0);
+});
+
+test('compatibility checks quota and receipt before sampling and releases admissions on every path', async () => {
+  state.sample = true;
+  const run = async () => {
+    const ref = { profileId: 'fixture', sessionId: 'synthetic-session', itemId: 'receipt' };
+    const output = await (await post(ref, '/composer/prediction')).json();
+    assert.equal(state.sampleAdmissions, 0);
+    assert.equal(state.sampleListeners, 0);
+    return output;
+  };
+  state.quotaBlocked = true;
+  assert.deepEqual(await run(), { state: 'unavailable' });
+  state.quotaBlocked = false;
+  state.predictions = []; state.predictionStale = true;
+  assert.deepEqual(await run(), { state: 'unavailable' });
+  assert.equal(state.sampled, 0);
+  state.predictionStale = false;
+  assert.deepEqual(await run(), { state: 'ready', via: 'sample', text: 'Next?', sourceTurnId: 'native-turn' });
+  assert.equal(state.sampled, 1);
+  assert.equal(state.quotaChecks, 3);
   assert.equal(state.enqueued.length, 0); assert.equal(state.appended.length, 0);
 });
 

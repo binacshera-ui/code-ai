@@ -25450,7 +25450,7 @@ export function CodexMobileApp() {
                   <span className="sr-only" role="status">הצעת Codex: {prediction.text}</span>
                   <button type="button" onClick={prediction.accept} title={prediction.text}
                     className="py-1 font-medium text-indigo-600 hover:underline">
-                    קבלת ההצעה לעריכה · <kbd dir="auto">{isMobileEnterBehavior ? 'רווח' : 'Tab'}</kbd>
+                    {prediction.sampled ? 'הצעת מודל השיחה לעריכה' : 'קבלת ההצעה לעריכה'} · <kbd dir="auto">{isMobileEnterBehavior ? 'רווח' : 'Tab'}</kbd>
                   </button>
                   <button type="button" className="py-1 text-slate-500 hover:underline" onClick={prediction.dismiss}>דילוג</button>
                 </div>
@@ -25920,7 +25920,7 @@ export function CodexMobileApp() {
               <span>הצעות המשך של Codex
                 <span className="block text-xs text-slate-500">{prediction.unsupported
                   ? 'גרסת Codex בשרת אינה תומכת כרגע בבקשת הצעות.'
-                  : 'בפרופיל הזה בדפדפן זה, כשזמין. קבלת הצעה ממלאת טיוטה בלבד.'}</span>
+                  : 'כשאין תמיכה מובנית, מודל השיחה עשוי להציע טיוטה ולצרוך מהמכסה. ההצעה לא נשלחת אוטומטית.'}</span>
               </span>
             </label>
           )}

@@ -6,6 +6,23 @@ import os from 'node:os';
 import { CodexSharedOwnerBroker, BrokerRefusal, validateBrokerJournal,
   createReservationJournal, isRestorableNativePermissionProfile } from './codexSharedOwnerBroker.mjs';
 
+test('samples cannot lock sends, overtake an admission or bypass a reservation', async () => {
+  const { broker } = fixture();
+  const params = { threadId: 'fixture-thread', expectedTurnId: 'latest', allowInProgressTurn: false };
+  const sample = { method: 'thread/sample', params };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const channel = { clientName: 'code-ai', call: async method => method === 'thread/sample' ? gate : 'sent' };
+  const sampling = broker.handle(channel, sample);
+  assert.equal(broker.locks.has(params.threadId), false);
+  const send = broker.handle(channel, { method: 'turn/start', params: { threadId: params.threadId } });
+  await assert.rejects(broker.handle(channel, sample), BrokerRefusal);
+  assert.equal(await send, 'sent');
+  release('sample'); assert.equal(await sampling, 'sample');
+  broker.records.set(params.threadId, { phase: 'preparing', turnComplete: true });
+  await assert.rejects(broker.handle(channel, sample), BrokerRefusal);
+});
+
 const previous = () => ({ model: 'mock-desktop', effort: 'medium', cwd: '/synthetic/desktop',
   approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
 const requested = () => ({ model: 'mock-web', effort: 'high', cwd: '/synthetic/web',
